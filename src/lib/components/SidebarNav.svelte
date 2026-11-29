@@ -200,8 +200,9 @@
 		<p class="visually-hidden" role="status" aria-live="polite">{announcement}</p>
 		{#if creating}
 			<form class="new-list" onsubmit={create}>
-				<label class="visually-hidden" for="new-list-name">{m.shell_sidebar_new_list_label()}</label
-				>
+				<label class="visually-hidden" for="new-list-name">
+					{m.shell_sidebar_new_list_label()}
+				</label>
 				<input
 					bind:this={input}
 					id="new-list-name"

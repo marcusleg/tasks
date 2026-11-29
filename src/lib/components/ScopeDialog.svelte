@@ -58,9 +58,9 @@
 			>
 				{m.scope_future()}
 			</button>
-			<button type="button" class="cancel" onclick={() => prompt.answer(null)}
-				>{m.scope_cancel()}</button
-			>
+			<button type="button" class="cancel" onclick={() => prompt.answer(null)}>
+				{m.scope_cancel()}
+			</button>
 		</div>
 	{/if}
 </dialog>
