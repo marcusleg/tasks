@@ -13,6 +13,13 @@ updates:
     # caught and pulled before we merge it unattended.
     cooldown:
       default-days: 7
+    ignore:
+      # TypeScript 7.0 ships no compiler API, which svelte-check, svelte2tsx,
+      # typescript-eslint and SvelteKit all need; their peers stop at ^6 (#45).
+      # The API is planned for 7.1, so only 7.0.x is skipped: Dependabot
+      # proposes 7.1 once it is out. Drop this entry then.
+      - dependency-name: typescript
+        versions: ['7.0.x']
     groups:
       # drizzle-orm and drizzle-kit are 0.x, where a minor bump may break, and
       # must move together. The auto-merge workflow leaves this group open.
