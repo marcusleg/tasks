@@ -12,6 +12,9 @@ export default defineConfig(
 	includeIgnoreFile(gitignorePath),
 	// Agents' git worktrees, each a full checkout with its own node_modules.
 	globalIgnores(['.claude/worktrees/']),
+	// The foreman's herdr mods run in herdr, and stay byte-identical to their copies in
+	// other repositories: herdr installs them all into one shared folder.
+	globalIgnores(['.claude/skills/foreman/herdr/']),
 	js.configs.recommended,
 	ts.configs.recommended,
 	svelte.configs.recommended,
