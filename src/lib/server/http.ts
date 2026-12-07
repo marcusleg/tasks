@@ -74,7 +74,8 @@ export function withInputErrors<T>(run: () => T): T {
 	}
 }
 
-function isConstraintError(cause: unknown, code: string): boolean {
+/** Whether `cause` is SQLite's constraint failure `code`, e.g. `SQLITE_CONSTRAINT_FOREIGNKEY`. */
+export function isConstraintError(cause: unknown, code: string): boolean {
 	return cause instanceof Error && (cause as Error & { code?: unknown }).code === code;
 }
 

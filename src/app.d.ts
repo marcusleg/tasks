@@ -9,8 +9,16 @@ declare global {
 		interface Locals {
 			/** The signed-in User, set by the `handle` hook. `null` only on public routes. */
 			user: import('#lib/server/db/schema.js').User | null;
-			/** The current session, set by the `handle` hook. `null` only on public routes. */
+			/**
+			 * The current session, set by the `handle` hook. `null` on public routes and for a request
+			 * authenticated with an Access Token.
+			 */
 			session: import('#lib/server/db/schema.js').Session | null;
+			/**
+			 * The Access Token the request came with (`Authorization: Bearer`, from the CLI), set by the
+			 * `handle` hook; `null` when it came with the session cookie instead, or with nothing.
+			 */
+			accessTokenId: string | null;
 			/**
 			 * The signed-in User's chosen Language, read together with the session; `'automatic'` when
 			 * nobody is signed in or they never chose one. Input to the language `handle` hook.

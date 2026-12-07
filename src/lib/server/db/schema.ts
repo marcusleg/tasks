@@ -292,3 +292,31 @@ export const calendarLinkLists = sqliteTable(
 		index('calendar_link_lists_list_id_idx').on(table.listId)
 	]
 );
+
+/**
+ * A secret the CLI acts as its User with (CONTEXT.md → Access Token, ADR 0006). Only the SHA-256
+ * hash (hex) of the token is stored; the token itself goes to the CLI once and is never kept.
+ */
+export const accessTokens = sqliteTable(
+	'access_tokens',
+	{
+		id: text('id')
+			.primaryKey()
+			.$defaultFn(() => crypto.randomUUID()),
+		userId: text('user_id')
+			.notNull()
+			.references(() => users.id, { onDelete: 'cascade' }),
+		/** Named after the account and machine the CLI runs on, e.g. `alice@laptop`. */
+		name: text('name').notNull(),
+		tokenHash: text('token_hash').notNull(),
+		createdAt: createdAt(),
+		/** The UTC day (`YYYY-MM-DD`) it was last used on, written at most once a day; null if never. */
+		lastUsedOn: text('last_used_on')
+	},
+	(table) => [
+		uniqueIndex('access_tokens_token_hash_unique').on(table.tokenHash),
+		index('access_tokens_user_id_idx').on(table.userId)
+	]
+);
+
+export type AccessTokenRow = typeof accessTokens.$inferSelect;

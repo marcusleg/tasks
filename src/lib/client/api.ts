@@ -170,6 +170,10 @@ export const api = {
 	deleteCalendarLink: (id: string) =>
 		request<void>('DELETE', resolve('/api/calendar-links/[id]', { id })),
 
+	/** Revokes an Access Token: the CLI signed in with it stops working. */
+	revokeAccessToken: (id: string) =>
+		request<void>('DELETE', resolve('/api/access-tokens/[id]', { id })),
+
 	/** Chooses the User's Language. It shows from the next full page load. */
 	setLanguagePreference: (languagePreference: LanguagePreference) =>
 		request<{ languagePreference: LanguagePreference }>(

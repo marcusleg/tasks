@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 const KEY_PREFIXES = [
 	'api_error_',
 	'auth_',
+	'cli_',
 	'confirm_',
 	'date_',
 	'default_list_',
