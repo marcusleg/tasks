@@ -1,6 +1,6 @@
 {
 	"error.config": "Die Konfigurationsdatei {path} ist nicht nutzbar: {detail}",
-	"error.invalid_name": "Der Name muss 1 bis {max} Zeichen lang sein.",
+	"error.invalid_name": "Der Name eines Zugriffstokens muss 1 bis {max} Zeichen lang sein.",
 	"error.invalid_url": "Keine http- oder https-URL von Tasks: {url}",
 	"error.login_cancelled": "Die Anmeldung wurde im Browser abgebrochen.",
 	"error.login_failed": "Anmeldung fehlgeschlagen: {detail}",

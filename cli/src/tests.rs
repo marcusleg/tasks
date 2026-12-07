@@ -377,5 +377,8 @@ fn login_refuses_a_name_the_server_wouldn_t_take_before_waiting() {
     );
 
     assert_eq!(result.code, 1);
-    assert_eq!(result.err, "The name must be 1 to 100 characters long.\n");
+    assert_eq!(
+        result.err,
+        "The name of an Access Token must be 1 to 100 characters long.\n"
+    );
 }
