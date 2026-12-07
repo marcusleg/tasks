@@ -19,6 +19,8 @@ process.env.E2E_DATABASE_PATH ??= join(mkdtempSync(join(tmpdir(), 'tasks-e2e-'))
 export default defineConfig({
 	testDir: 'e2e',
 	testMatch: '**/*.e2e.ts',
+	// Builds the CLI the cli-*.e2e.ts specs run.
+	globalSetup: './e2e/global-setup.ts',
 	forbidOnly: !!process.env.CI,
 	retries: process.env.CI ? 1 : 0,
 	reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',

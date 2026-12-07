@@ -3,6 +3,7 @@ node_modules
 # Output
 /.svelte-kit
 /build
+/cli/target
 
 # Paraglide JS compiles messages/ here on every build, test and check
 /src/lib/paraglide/
