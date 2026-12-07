@@ -38,6 +38,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      # The pinned Rust of cli/rust-toolchain.toml: test:e2e builds the CLI and runs it.
+      - run: rustup toolchain install
+        working-directory: cli
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v7.0.2
         if: failure()

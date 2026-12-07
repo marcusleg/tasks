@@ -8,6 +8,8 @@ import base from './playwright.config';
 export default defineConfig({
 	...base,
 	testMatch: '**/*.shot.ts',
+	// The screenshots don't need the CLI.
+	globalSetup: undefined,
 	retries: 0,
 	reporter: 'list'
 });

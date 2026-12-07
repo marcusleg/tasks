@@ -56,6 +56,8 @@ Show the user the version, the reason for it (the change that set the class) and
 ```sh
 git switch -c release-X.Y.Z origin/main
 npm version X.Y.Z --no-git-tag-version   # package.json and package-lock.json
+sed -i 's/^version = ".*"/version = "X.Y.Z"/' cli/Cargo.toml   # the CLI follows (ADR 0007)
+(cd cli && cargo update --workspace)     # cli/Cargo.lock
 git commit -am "Release X.Y.Z"
 git push -u origin release-X.Y.Z
 gh pr create --title "Release X.Y.Z" --body-file <notes>

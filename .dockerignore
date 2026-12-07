@@ -3,6 +3,8 @@
 .claude
 .vscode
 node_modules
+# The CLI ships as its own binaries, not in the image.
+cli
 build
 .svelte-kit
 data

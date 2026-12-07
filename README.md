@@ -15,7 +15,7 @@ Retake them with `npm run screenshots` after a visible change. It builds the app
 
 ## Local development
 
-Requires Node 26 and npm.
+Requires Node 26 and npm, and Rust (the version pinned in `cli/rust-toolchain.toml`) for the CLI in `cli/`.
 
 ```sh
 npm install
@@ -38,20 +38,20 @@ E2E tests sign in through the mock provider with `loginAs(page, { sub, name, ema
 
 ### Scripts
 
-| Script                 | What it does                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `npm run dev`          | Start the Vite dev server.                                                                                                                             |
-| `npm run build`        | Build the production server into `build/`.                                                                                                             |
-| `npm start`            | Run the production build (`node build`).                                                                                                               |
-| `npm test`             | Run the unit tests (Vitest) once. `npm run test:watch` keeps them running.                                                                             |
-| `npm run test:e2e`     | Build the app, start it on port 4173 (`E2E_PORT`) with a throwaway database and the mock OIDC provider on port 4185 (`E2E_OIDC_PORT`), run Playwright. |
-| `npm run oidc:mock`    | Start the mock OIDC provider for local development.                                                                                                    |
-| `npm run lint`         | Check formatting (Prettier) and lint (ESLint).                                                                                                         |
-| `npm run format`       | Format everything with Prettier.                                                                                                                       |
-| `npm run check`        | Compile the messages (`npm run i18n:compile`), then type-check with `svelte-check`.                                                                    |
-| `npm run i18n:compile` | Compile `messages/` into `src/lib/paraglide/`. Dev, build and tests do it themselves, through the Vite plugin.                                         |
-| `npm run db:generate`  | Generate a new migration in `drizzle/` from `src/lib/server/db/schema.ts`.                                                                             |
-| `npm run db:studio`    | Open Drizzle Studio against the local database.                                                                                                        |
+| Script                 | What it does                                                                                                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`          | Start the Vite dev server.                                                                                                                                              |
+| `npm run build`        | Build the production server into `build/`.                                                                                                                              |
+| `npm start`            | Run the production build (`node build`).                                                                                                                                |
+| `npm test`             | Run the unit tests (Vitest) once. `npm run test:watch` keeps them running.                                                                                              |
+| `npm run test:e2e`     | Build the CLI and the app, start the app on port 4173 (`E2E_PORT`) with a throwaway database and the mock OIDC provider on port 4185 (`E2E_OIDC_PORT`), run Playwright. |
+| `npm run oidc:mock`    | Start the mock OIDC provider for local development.                                                                                                                     |
+| `npm run lint`         | Check formatting (Prettier) and lint (ESLint).                                                                                                                          |
+| `npm run format`       | Format everything with Prettier.                                                                                                                                        |
+| `npm run check`        | Compile the messages (`npm run i18n:compile`), then type-check with `svelte-check`.                                                                                     |
+| `npm run i18n:compile` | Compile `messages/` into `src/lib/paraglide/`. Dev, build and tests do it themselves, through the Vite plugin.                                                          |
+| `npm run db:generate`  | Generate a new migration in `drizzle/` from `src/lib/server/db/schema.ts`.                                                                                              |
+| `npm run db:studio`    | Open Drizzle Studio against the local database.                                                                                                                         |
 
 ### Data access: always scope by User
 
@@ -111,6 +111,12 @@ E2E tests run in English (`locale: 'en-US'` in `playwright.config.ts`); a test i
 ### Database migrations
 
 The schema lives in `src/lib/server/db/schema.ts`. After changing it, run `npm run db:generate` and commit the generated files in `drizzle/`. The server applies pending migrations when it starts (from the `init` hook in `src/hooks.server.ts`), so there is no separate migrate step. Migrations are read from `./drizzle` relative to the working directory, so start the server from the project root.
+
+### The CLI
+
+The `tasks` CLI is a Cargo project in `cli/` ([ADR 0007](docs/adr/0007-the-cli-shares-the-browsers-api.md)): `cargo build`, `cargo test`, `cargo fmt` and `cargo clippy -- -D warnings` there; CI runs them in `.github/workflows/cli.yml`. `cli/Cargo.toml`'s version follows `package.json`'s, which a test checks. Its messages are `cli/messages/{en,de}.json`, embedded in the binary; a test fails when their keys or `{placeholders}` differ. `npm run test:e2e` builds it first, and the `cli-*.e2e.ts` specs run it against the app through `cli(page)` from `e2e/cli.ts`: that signs the page in, runs `tasks login --no-browser` with a fresh `TASKS_CONFIG_DIR`, approves the printed URL in the page and returns a `tasks(...args)` runner. They assert on `--json` only.
+
+Every `/api` answer carries `Tasks-Version` (`package.json`'s version; the CLI warns when its major.minor differs) and `Content-Language` (the request's Language, which the CLI prints that command's output in).
 
 ## Running with Docker
 
@@ -190,6 +196,18 @@ A User is identified by the issuer plus the `sub` claim. Their display name and 
 The `tasks` CLI signs in with `tasks login`, a loopback flow of Tasks' own ([ADR 0006](docs/adr/0006-cli-signs-in-through-a-loopback-flow.md)). It listens on a random `127.0.0.1` port and opens `/cli/authorize?port&state&code_challenge&name` in the browser. After the usual login if needed, that page always asks the User to allow it. Allow redirects to `http://127.0.0.1:<port>/callback?code&state` with a single-use code that expires after 5 minutes; Cancel redirects with `error=access_denied`. The page takes a port, never a URL, so it can't redirect anywhere else. Allow and Cancel are form actions, not JSON endpoints (ADR 0003): their answer is a redirect away from the app, which a plain form post follows. The CLI exchanges the code and its PKCE (S256) verifier at `POST /api/cli/token` (`{ code, code_verifier }` → `{ token }`) for an Access Token: `tasks_` and 256 random bits. Pending codes live in the server's memory, so a restart in the middle of a login means logging in again.
 
 The CLI sends the token as `Authorization: Bearer`. The `handle` hook accepts it only on `/api/lists*`, `/api/tasks*`, `/api/undo`, `/api/priority`, `/api/agenda` and `DELETE /api/cli/token` (which revokes the presenting token, `tasks logout`), and sets `locals.accessTokenId` there; everywhere else, such as Calendar Links, the Language choice, Access Token management and pages, it is ignored. Only the token's SHA-256 hash is stored (`access_tokens`), with the day it was last used, written at most once a day. Access Tokens never expire on their own; Settings lists them and revokes them through `DELETE /api/access-tokens/[id]`, which takes the session only. SvelteKit refuses a DELETE that has no content type and no `Origin` of the app's, so a client outside the browser sends `content-type: application/json` with its DELETEs.
+
+### Using the CLI
+
+Install the `tasks` CLI with `cargo install --git https://github.com/marcusleg/tasks tasks`, then sign it in:
+
+```sh
+tasks login https://tasks.example.com   # approve in the browser; --no-browser prints the URL instead
+tasks lists                             # your Lists: short id, name, open Tasks
+tasks logout                            # revokes this CLI's Access Token
+```
+
+It keeps the instance's URL and its Access Token in `config.toml` (readable only by you) in `$XDG_CONFIG_HOME/tasks/` (`~/.config/tasks/`), or `~/Library/Application Support/tasks/` on macOS; `TASKS_CONFIG_DIR` points it elsewhere. Every command takes `--json` and exits 0 (ok), 1 (error) or 2 (usage), and none ever prompts. Output is in your chosen Language, otherwise the one of your locale (`LC_ALL`, `LC_MESSAGES`, `LANG`); `--json`, flags and command names are always English.
 
 ### Pocket ID
 

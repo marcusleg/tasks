@@ -1,0 +1,4 @@
+# One stable Rust for the CLI, bumped by hand (see the PRD, #133).
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
