@@ -84,6 +84,10 @@ _Avoid_: View, ordering
 A view across all Lists that groups every open Task that has a Priority into High, Medium and Low.
 _Avoid_: Starred, dashboard, focus view
 
+**Agenda**:
+A view across all Lists of the open Tasks and Subtasks whose Planned Date or Due Date falls in a range of days, grouped by day, with overdue Tasks first. A Task appears once, under its Planned Date if that falls in the range, otherwise under its Due Date. Only the current Occurrence of a recurring Task appears.
+_Avoid_: Today, upcoming, schedule
+
 ### Calendar
 
 **Calendar Link**:
