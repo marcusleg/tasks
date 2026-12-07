@@ -7,6 +7,7 @@
  */
 export const API_ERROR_CODES = [
 	// Someone, probably another tab, deleted it meanwhile.
+	'access_token_not_found',
 	'calendar_link_not_found',
 	'list_not_found',
 	'task_not_found',

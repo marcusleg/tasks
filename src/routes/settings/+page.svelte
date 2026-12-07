@@ -10,6 +10,7 @@
 		formatLastAccessed,
 		type SerializedCalendarLink
 	} from '#lib/domain/calendar-links.js';
+	import { formatDay, type SerializedAccessToken } from '#lib/domain/access-tokens.js';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import type { PageProps } from './$types';
 
@@ -44,6 +45,10 @@
 	/** Shown when the Clipboard API is unavailable or refused. */
 	let manualUrl = $state<{ id: string; url: string } | null>(null);
 	let copiedId = $state<string | null>(null);
+
+	let accessTokens = $derived<SerializedAccessToken[]>(data.accessTokens);
+	let revoking = $state<SerializedAccessToken>();
+	let revokeOpen = $state(false);
 
 	const listNames = (link: SerializedCalendarLink) =>
 		link.allLists
@@ -140,6 +145,17 @@
 			links = links.filter((l) => l.id !== link.id);
 		} catch (cause) {
 			toasts.failed(m.toast_what_delete_calendar_link(), cause);
+		}
+	}
+
+	async function revoke() {
+		const token = revoking;
+		if (!token) return;
+		try {
+			await api.revokeAccessToken(token.id);
+			accessTokens = accessTokens.filter((t) => t.id !== token.id);
+		} catch (cause) {
+			toasts.failed(m.toast_what_revoke_access_token(), cause);
 		}
 	}
 </script>
@@ -299,6 +315,51 @@
 			{copiedId ? m.settings_calendar_link_url_copied() : ''}
 		</p>
 	</section>
+
+	<section aria-labelledby="access-tokens-heading">
+		<h2 id="access-tokens-heading">{m.settings_access_tokens()}</h2>
+		<p class="muted">{m.settings_access_tokens_description()}</p>
+
+		{#if accessTokens.length === 0}
+			<p class="empty">{m.settings_access_tokens_empty()}</p>
+		{:else}
+			<ul class="links" aria-label={m.settings_access_tokens()}>
+				{#each accessTokens as token (token.id)}
+					<li>
+						<article aria-label={token.name}>
+							<h3>{token.name}</h3>
+							<dl>
+								<div>
+									<dt>{m.settings_access_token_created()}</dt>
+									<dd>{created(token.createdAt)}</dd>
+								</div>
+								<div>
+									<dt>{m.settings_access_token_last_used()}</dt>
+									<dd>
+										{token.lastUsedOn
+											? formatDay(token.lastUsedOn, data.dateLocale)
+											: m.settings_access_token_never_used()}
+									</dd>
+								</div>
+							</dl>
+							<div class="actions">
+								<button
+									type="button"
+									class="secondary"
+									onclick={() => {
+										revoking = token;
+										revokeOpen = true;
+									}}
+								>
+									{m.settings_access_token_revoke()}
+								</button>
+							</div>
+						</article>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</section>
 </div>
 
 <ConfirmDialog
@@ -308,6 +369,15 @@
 	confirmLabel={m.settings_calendar_link_delete()}
 	cancelLabel={m.settings_cancel()}
 	onConfirm={remove}
+/>
+
+<ConfirmDialog
+	bind:open={revokeOpen}
+	title={m.settings_access_token_revoke_title()}
+	message={m.settings_access_token_revoke_message({ name: revoking?.name ?? '' })}
+	confirmLabel={m.settings_access_token_revoke()}
+	cancelLabel={m.settings_cancel()}
+	onConfirm={revoke}
 />
 
 <style>

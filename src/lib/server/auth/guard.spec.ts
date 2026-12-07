@@ -5,6 +5,7 @@ import type { Db } from '#lib/server/db/client.js';
 import { parseAuthConfig } from './config';
 import { createAuthHandle, isPublicPath } from './guard';
 import { createSession } from './session';
+import { issueAccessToken, revokeAccessToken } from '#lib/server/access-tokens.js';
 
 const config = parseAuthConfig({
 	ORIGIN: 'http://localhost:5173',
@@ -17,6 +18,8 @@ interface RequestOptions {
 	method?: string;
 	accept?: string;
 	cookies?: Record<string, string>;
+	/** Sent as `Authorization: Bearer <bearer>`. */
+	bearer?: string;
 	isDataRequest?: boolean;
 }
 
@@ -28,7 +31,10 @@ async function request(db: Db, path: string, options: RequestOptions = {}) {
 		url,
 		request: new Request(url, {
 			method: options.method ?? 'GET',
-			headers: { accept: options.accept ?? 'text/html,application/xhtml+xml' }
+			headers: {
+				accept: options.accept ?? 'text/html,application/xhtml+xml',
+				...(options.bearer && { authorization: `Bearer ${options.bearer}` })
+			}
 		}),
 		cookies,
 		locals: {} as App.Locals,
@@ -159,6 +165,113 @@ describe('auth handle', () => {
 				options: { path: '/', httpOnly: true, sameSite: 'lax', secure: false }
 			});
 		});
+	});
+});
+
+describe('with an Access Token', () => {
+	const setUp = () => {
+		const db = createTestDb();
+		const alice = insertUser(db, 'alice');
+		const { token, accessToken } = issueAccessToken({ db, userId: alice.id }, 'alice@laptop');
+		return { db, alice, token, accessToken };
+	};
+	const api = { accept: 'application/json' };
+
+	it.each([
+		['GET', '/api/lists'],
+		['PATCH', '/api/lists/123'],
+		['GET', '/api/tasks/123'],
+		['POST', '/api/tasks/123/complete'],
+		['POST', '/api/undo'],
+		['GET', '/api/priority'],
+		['GET', '/api/agenda'],
+		['DELETE', '/api/cli/token']
+	])('accepts it on %s %s', async (method, path) => {
+		const { db, alice, token, accessToken } = setUp();
+
+		const result = await request(db, path, { ...api, method, bearer: token });
+
+		expect(result.resolved).toBe(true);
+		expect(result.locals.user?.id).toBe(alice.id);
+		expect(result.locals.accessTokenId).toBe(accessToken.id);
+		expect(result.locals.session).toBeNull();
+	});
+
+	it.each([
+		['GET', '/api/calendar-links'],
+		['POST', '/api/calendar-links'],
+		['DELETE', '/api/calendar-links/123'],
+		['PUT', '/api/language-preference'],
+		['GET', '/api/access-tokens'],
+		['DELETE', '/api/access-tokens/123'],
+		['POST', '/api/cli/token/x'],
+		['GET', '/api/listsx'],
+		['POST', '/settings']
+	])('ignores it on %s %s, answering 401', async (method, path) => {
+		const { db, token } = setUp();
+
+		const result = await request(db, path, { ...api, method, bearer: token });
+
+		expect(result.resolved).toBe(false);
+		expect(result.response?.status).toBe(401);
+	});
+
+	it('ignores it on pages, sending the browser to the login page', async () => {
+		const { db, token } = setUp();
+
+		const result = await request(db, '/settings', { bearer: token });
+
+		expect(result.resolved).toBe(false);
+		expect(result.redirect?.location).toBe('/auth/login?returnTo=%2Fsettings');
+	});
+
+	it('uses the session cookie where it ignores the Access Token', async () => {
+		const { db, alice, token } = setUp();
+		const { token: session } = createSession(db, alice.id);
+
+		const result = await request(db, '/api/calendar-links', {
+			...api,
+			bearer: token,
+			cookies: { tasks_session: session }
+		});
+
+		expect(result.resolved).toBe(true);
+		expect(result.locals.accessTokenId).toBeNull();
+	});
+
+	it.each([
+		['unknown', `tasks_${'x'.repeat(43)}`],
+		['malformed', 'not-a-token']
+	])('answers an %s one with 401, even with a session cookie', async (_, bearer) => {
+		const { db, alice } = setUp();
+		const { token: session } = createSession(db, alice.id);
+
+		const result = await request(db, '/api/tasks', {
+			...api,
+			method: 'POST',
+			bearer,
+			cookies: { tasks_session: session }
+		});
+
+		expect(result.response?.status).toBe(401);
+	});
+
+	it('answers a revoked one with 401', async () => {
+		const { db, alice, token, accessToken } = setUp();
+		revokeAccessToken({ db, userId: alice.id }, accessToken.id);
+
+		const result = await request(db, '/api/tasks', { ...api, method: 'POST', bearer: token });
+
+		expect(result.response?.status).toBe(401);
+	});
+
+	it('lets the CLI exchange its code anonymously, but not revoke without a token', async () => {
+		const db = createTestDb();
+
+		expect((await request(db, '/api/cli/token', { ...api, method: 'POST' })).resolved).toBe(true);
+		expect(
+			(await request(db, '/api/cli/token', { ...api, method: 'DELETE' })).response?.status
+		).toBe(401);
 	});
 });
 

@@ -12,3 +12,6 @@ export const TASKS_DEPENDENCY = 'app:tasks';
 
 /** The settings page's Calendar Links. */
 export const CALENDAR_LINKS_DEPENDENCY = 'app:calendar-links';
+
+/** The settings page's Access Tokens. */
+export const ACCESS_TOKENS_DEPENDENCY = 'app:access-tokens';
