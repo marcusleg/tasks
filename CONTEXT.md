@@ -11,7 +11,7 @@ A person who signs in through the configured identity provider. A User owns thei
 _Avoid_: Account, member
 
 **Language**:
-The language a User sees the app in: detected from their browser, or chosen by them and then the same on every device. Dates and times are written the way that Language writes them. Things a User has created, like the first List, keep the name they got, whatever the Language later becomes. A Calendar Link speaks its owner's chosen Language, otherwise English. The app is called Tasks in every Language.
+The language a User sees the app in: detected from their browser, or chosen by them and then the same on every device. Dates and times are written the way that Language writes them. Things a User has created, like the first List, keep the name they got, whatever the Language later becomes. A Calendar Link speaks its owner's chosen Language, otherwise English. The CLI speaks the User's chosen Language, otherwise its machine's, as far as that is a Language the app speaks; what scripts read (`--json`, command names) is always English. The app is called Tasks in every Language.
 _Avoid_: Locale, translation
 
 **List**:
