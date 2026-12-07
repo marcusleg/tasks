@@ -1,6 +1,6 @@
 {
 	"error.config": "Can’t use the config file {path}: {detail}",
-	"error.invalid_name": "The name must be 1 to {max} characters long.",
+	"error.invalid_name": "The name of an Access Token must be 1 to {max} characters long.",
 	"error.invalid_url": "Not an http or https URL of Tasks: {url}",
 	"error.login_cancelled": "Sign-in was cancelled in the browser.",
 	"error.login_failed": "Sign-in failed: {detail}",
