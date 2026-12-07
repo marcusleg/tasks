@@ -16,7 +16,11 @@ export function isPublicPath(pathname: string): boolean {
 		pathname === '/auth' ||
 		pathname.startsWith('/auth/') ||
 		pathname === '/cal' ||
-		pathname.startsWith('/cal/')
+		pathname.startsWith('/cal/') ||
+		// SPIKE (#119): the MCP endpoint does its own bearer-token auth, and
+		// its discovery documents must be readable anonymously.
+		pathname === '/mcp' ||
+		pathname.startsWith('/.well-known/')
 	);
 }
 
