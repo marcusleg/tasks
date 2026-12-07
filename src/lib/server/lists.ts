@@ -3,7 +3,7 @@
  * filters by its User (README → "Data access: always scope by User"), so another User's id
  * matches nothing.
  */
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { generateKeyBetween } from 'fractional-indexing';
 import {
 	parseListName,
@@ -16,7 +16,7 @@ import { isId, InvalidInputError } from '#lib/domain/validation.js';
 import { type Language } from '#lib/language.js';
 import { m } from '#lib/paraglide/messages.js';
 import { toList } from './db/mapping.js';
-import { lists, userPreferences } from './db/schema.js';
+import { lists, tasks, userPreferences } from './db/schema.js';
 import { ownedBy, type UserScope } from './scope.js';
 import { forgetList } from './undo.js';
 
@@ -29,6 +29,37 @@ export function getLists(scope: UserScope): List[] {
 		.orderBy(asc(lists.position), asc(lists.id))
 		.all()
 		.map(toList);
+}
+
+/** A List with what the CLI shows about it (`GET /api/lists`). */
+export interface ListSummary {
+	list: List;
+	/** Its Tasks that aren't Completed, Subtasks included. */
+	openCount: number;
+	/** All of its Tasks, Completed and Subtasks included: what deleting the List deletes. */
+	totalCount: number;
+}
+
+/** All of the User's Lists in List order, each with its open and total Task counts. */
+export function getListSummaries(scope: UserScope): ListSummary[] {
+	const counts = new Map(
+		scope.db
+			.select({
+				listId: tasks.listId,
+				total: count(),
+				open: sql`coalesce(sum(${isNull(tasks.completedAt)}), 0)`.mapWith(Number)
+			})
+			.from(tasks)
+			.where(ownedBy(tasks.userId, scope))
+			.groupBy(tasks.listId)
+			.all()
+			.map((row) => [row.listId, row])
+	);
+	return getLists(scope).map((list) => ({
+		list,
+		openCount: counts.get(list.id)?.open ?? 0,
+		totalCount: counts.get(list.id)?.total ?? 0
+	}));
 }
 
 /** One of the User's Lists, or `undefined` if it doesn't exist or belongs to someone else. */
