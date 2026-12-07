@@ -93,3 +93,9 @@ _Avoid_: Today, upcoming, schedule
 **Calendar Link**:
 A User-named secret URL that a calendar app subscribes to as one read-only calendar. It publishes the Planned and Due Dates of open Tasks from the Lists it covers.
 _Avoid_: Feed, subscription, ICS URL, export
+
+### Command line
+
+**Access Token**:
+A secret the CLI receives when the User signs it in with `tasks login`, letting it act as that User with all of the User's access. It is named after the account and machine it was issued to, listed in Settings, and works until the User revokes it or signs the CLI out.
+_Avoid_: API key, personal access token, CLI token, password
