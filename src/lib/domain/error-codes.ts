@@ -1,9 +1,9 @@
 /**
- * Stable codes for the few errors a User can run into through the normal UI. The server sends one
- * next to its English `message` (`{ message, code }`, SvelteKit's `error(status, { message, code })`)
- * and the browser shows its own translation (`#lib/client/api-errors`). Everything else, such as a
- * wrong content type or a field of the wrong type, can only come from a hand-made request and
- * stays English with no code.
+ * Stable codes for the few errors a User can run into through the normal UI, or through the CLI's
+ * references (ADR 0007). The server sends one next to its English `message` (`{ message, code }`,
+ * SvelteKit's `error(status, { message, code })`) and the browser shows its own translation
+ * (`#lib/client/api-errors`). Everything else, such as a wrong content type or a field of the
+ * wrong type, can only come from a hand-made request and stays English with no code.
  */
 export const API_ERROR_CODES = [
 	// Someone, probably another tab, deleted it meanwhile.
@@ -24,7 +24,10 @@ export const API_ERROR_CODES = [
 	// Undo (ADR 0004): nothing to undo any more, the List is gone, or the state has moved on.
 	'undo_list_gone',
 	'undo_state_changed',
-	'undo_unavailable'
+	'undo_unavailable',
+	// A short id or List name the CLI sent that fits more than one (ADR 0007); the browser sends
+	// full ids. The answer lists the `candidates`.
+	'ambiguous'
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];

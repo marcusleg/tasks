@@ -1,6 +1,7 @@
 //! Everything a command can fail with, written in the Language of the output: on stderr as text,
 //! or with `--json` as `{"error": {"code", "message", "status"}}` with an English message.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::ConfigError;
@@ -20,12 +21,16 @@ pub enum Error {
     UnexpectedAnswer {
         url: String,
     },
-    /// An error answer from the server: `{ message, code? }` (ADR 0003).
+    /// An error answer from the server: `{ message, code? }` (ADR 0003), and for an ambiguous
+    /// reference (`code: "ambiguous"`) what it could mean.
     Api {
         status: u16,
         code: Option<String>,
         message: Option<String>,
+        candidates: Vec<Candidate>,
     },
+    /// `tasks show <ref>`: neither a List nor a Task.
+    NoSuchListOrTask(String),
     /// `--name` the server wouldn't take.
     InvalidName {
         max: usize,
@@ -62,6 +67,7 @@ impl Error {
             Error::Unreachable { .. } => "unreachable",
             Error::UnexpectedAnswer { .. } => "unexpected_answer",
             Error::Api { code, .. } => code.as_deref().unwrap_or("request_failed"),
+            Error::NoSuchListOrTask(_) => "not_found",
             Error::LoginCancelled => "login_cancelled",
             Error::InvalidName { .. } => "invalid_name",
             Error::LoginTimeout { .. } => "login_timeout",
@@ -89,10 +95,23 @@ impl Error {
                 t("error.unreachable", &[("url", url), ("detail", detail)])
             }
             Error::UnexpectedAnswer { url } => t("error.unexpected_answer", &[("url", url)]),
+            Error::Api { candidates, .. } if !candidates.is_empty() => {
+                let width = candidates
+                    .iter()
+                    .map(|c| c.short_id.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                candidates
+                    .iter()
+                    .fold(t("error.ambiguous", &[]), |text, c| {
+                        format!("{text}\n  {:<width$}  {}", c.short_id, c.label())
+                    })
+            }
             Error::Api {
                 status,
                 code,
                 message,
+                ..
             } => {
                 let known = code
                     .as_deref()
@@ -104,6 +123,9 @@ impl Error {
                     (None, None) => t("error.request_failed", &[("status", &status.to_string())]),
                 }
             }
+            Error::NoSuchListOrTask(reference) => {
+                t("error.no_such_list_or_task", &[("ref", reference)])
+            }
             Error::LoginCancelled => t("error.login_cancelled", &[]),
             Error::InvalidName { max } => t("error.invalid_name", &[("max", &max.to_string())]),
             Error::LoginTimeout { minutes } => {
@@ -114,19 +136,43 @@ impl Error {
         }
     }
 
-    /// What `--json` prints: always English.
+    /// What `--json` prints: always English. An ambiguous reference adds its `candidates`.
     pub fn to_json(&self) -> Value {
         let status = match self {
             Error::Api { status, .. } => Some(*status),
             _ => None,
         };
-        json!({
+        let mut json = json!({
             "error": {
                 "code": self.code(),
                 "message": self.message(Language::En),
                 "status": status,
             }
-        })
+        });
+        if let Error::Api { candidates, .. } = self
+            && !candidates.is_empty()
+        {
+            json["error"]["candidates"] = json!(candidates);
+        }
+        json
+    }
+}
+
+/// One thing an ambiguous reference could mean: a Task (`title`) or a List (`name`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate {
+    pub id: String,
+    pub short_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Candidate {
+    fn label(&self) -> &str {
+        self.title.as_deref().or(self.name.as_deref()).unwrap_or("")
     }
 }
 
@@ -139,6 +185,7 @@ mod tests {
             status: 404,
             code: code.map(str::to_owned),
             message: message.map(str::to_owned),
+            candidates: Vec::new(),
         }
     }
 
@@ -181,6 +228,33 @@ mod tests {
         assert_eq!(
             api(Some("list_not_found"), None).to_json()["error"]["code"],
             "list_not_found"
+        );
+    }
+
+    #[test]
+    fn an_ambiguous_reference_lists_its_candidates() {
+        let candidate = |id: &str, name: &str| Candidate {
+            id: format!("{id}0000-0000"),
+            short_id: id.into(),
+            title: None,
+            name: Some(name.into()),
+        };
+        let error = Error::Api {
+            status: 400,
+            code: Some("ambiguous".into()),
+            message: Some("“work” could mean 2 things".into()),
+            candidates: vec![candidate("3f9a", "Work"), candidate("b21c12", "work")],
+        };
+        assert_eq!(
+            error.message(Language::En),
+            "Ambiguous; use one of these ids instead:\n  3f9a    Work\n  b21c12  work"
+        );
+        assert_eq!(
+            error.to_json()["error"]["candidates"],
+            json!([
+                { "id": "3f9a0000-0000", "shortId": "3f9a", "name": "Work" },
+                { "id": "b21c120000-0000", "shortId": "b21c12", "name": "work" }
+            ])
         );
     }
 }

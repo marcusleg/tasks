@@ -8,6 +8,7 @@ import { m } from '#lib/paraglide/messages.js';
 
 const MESSAGES: Record<ApiErrorCode, () => string> = {
 	access_token_not_found: m.api_error_access_token_not_found,
+	ambiguous: m.api_error_ambiguous,
 	calendar_link_list_not_found: m.api_error_calendar_link_list_not_found,
 	calendar_link_not_found: m.api_error_calendar_link_not_found,
 	list_not_found: m.api_error_list_not_found,

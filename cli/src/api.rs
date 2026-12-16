@@ -136,6 +136,12 @@ impl Answer {
                         .map(str::to_owned)
                 };
                 let (code, message) = (field("code"), field("message"));
+                let candidates = self
+                    .body
+                    .as_ref()
+                    .and_then(|body| body.get("candidates"))
+                    .and_then(|list| serde_json::from_value(list.clone()).ok())
+                    .unwrap_or_default();
                 if code.is_none() && message.is_none() && status < 500 {
                     // Not one of ours: something else answers at that URL.
                     return Err(Error::UnexpectedAnswer {
@@ -146,6 +152,7 @@ impl Answer {
                     status,
                     code,
                     message,
+                    candidates,
                 })
             }
         }

@@ -1,6 +1,7 @@
 {
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"api_error_access_token_not_found": "Dieses Zugriffstoken existiert nicht mehr",
+	"api_error_ambiguous": "Das passt auf mehr als eine Aufgabe oder Liste",
 	"api_error_calendar_link_list_not_found": "Eine der gewählten Listen gibt es nicht mehr",
 	"api_error_calendar_link_not_found": "Diesen Kalender-Link gibt es nicht mehr",
 	"api_error_list_not_found": "Diese Liste gibt es nicht mehr",
