@@ -18,6 +18,8 @@ export const GET: RequestHandler = ({ locals, url }) => {
 	// From `Date`, like the other routes' `new Date()`, so tests can set the clock.
 	const now = Temporal.Instant.fromEpochMilliseconds(Date.now());
 	const range = agendaRange({ now, timeZone }, queryDate(url, 'from'), queryDate(url, 'to'));
-	if (Temporal.PlainDate.compare(range.from, range.to) > 0) error(400, 'from is after to');
+	if (Temporal.PlainDate.compare(range.from, range.to) > 0) {
+		error(400, { message: 'from is after to', code: 'agenda_from_after_to' });
+	}
 	return json(readAgenda(userScope(locals), range, { now, timeZone, locale: locals.dateLocale }));
 };

@@ -169,7 +169,7 @@ fn lists_speaks_the_language_the_server_answers_in() {
     let request = requests.recv().unwrap();
     assert_eq!(
         (request.method.as_str(), request.path.as_str()),
-        ("GET", "/api/lists")
+        ("GET", "/api/lists?timeZone=UTC")
     );
     assert_eq!(request.header("authorization"), Some("Bearer tasks_token"));
     assert_eq!(request.header("accept-language"), Some("en-US"));
@@ -354,6 +354,100 @@ fn usage_errors_exit_2_and_help_exits_0() {
 }
 
 #[test]
+fn help_follows_the_locale() {
+    let (_dir, env) = machine("de_DE.UTF-8", None);
+
+    let help = tasks(env.clone(), &["--help"]);
+    assert_eq!(help.code, 0);
+    assert!(
+        help.out.starts_with(
+            "Deine Listen und Aufgaben auf der Kommandozeile.\n\nAufruf: tasks [OPTIONS] <COMMAND>\n"
+        ),
+        "{}",
+        help.out
+    );
+    assert!(help.out.contains("\nBefehle:\n"), "{}", help.out);
+    assert!(
+        help.out.contains("  -h, --help       Hilfe ausgeben\n"),
+        "{}",
+        help.out
+    );
+
+    let reopen = tasks(env.clone(), &["reopen", "--help"]);
+    assert!(
+        reopen.out.contains("Wieder öffnen hat eigene Regeln"),
+        "{}",
+        reopen.out
+    );
+    let add = tasks(env, &["add", "--help"]);
+    assert!(
+        add.out.contains("\nArgumente:\n  <TITLE>  Der Titel"),
+        "{}",
+        add.out
+    );
+    assert!(add.out.contains("\nDaten: YYYY-MM-DD"), "{}", add.out);
+}
+
+#[test]
+fn usage_errors_follow_the_locale() {
+    let (_dir, env) = machine("de_DE.UTF-8", None);
+
+    let unknown = tasks(env.clone(), &["add", "Milch", "--lst", "Einkäufe"]);
+    assert_eq!(unknown.code, 2);
+    assert_eq!(
+        unknown.err,
+        "Fehler: unerwartetes Argument „--lst“\n\
+         \n  Tipp: ein ähnliches Argument gibt es: „--list“\n\
+         \nAufruf: tasks add --list <LIST> <TITLE>\n\
+         \nMehr dazu mit „--help“.\n"
+    );
+
+    let date = tasks(env, &["add", "Milch", "--due", "irgendwann"]);
+    assert_eq!(date.code, 2);
+    assert!(
+        date.err.starts_with(
+            "Fehler: ungültiger Wert „irgendwann“ für „--due“: erlaubt sind YYYY-MM-DD"
+        ),
+        "{}",
+        date.err
+    );
+    assert!(
+        date.err
+            .contains("\n\nAufruf: tasks add [OPTIONS] <TITLE>\n"),
+        "{}",
+        date.err
+    );
+}
+
+#[test]
+fn usage_errors_with_json_are_json() {
+    let (_dir, env) = machine("de_DE.UTF-8", None);
+    for (args, message) in [
+        (
+            vec!["frobnicate", "--json"],
+            "unrecognized subcommand 'frobnicate'",
+        ),
+        (
+            vec!["--json", "add", "x", "--planned", "fri", "--duration", "1h"],
+            "--duration needs a --planned date with a time",
+        ),
+    ] {
+        let result = tasks(env.clone(), &args);
+        assert_eq!(result.code, 2, "{args:?}");
+        assert_eq!(result.out, "", "{args:?}");
+        let error: Value = serde_json::from_str(&result.err).unwrap();
+        assert_eq!(
+            error,
+            json!({ "error": { "code": "usage", "message": message, "status": null } }),
+            "{args:?}"
+        );
+    }
+    // After `--`, `--json` is a Title.
+    let title = tasks(env, &["add", "--due", "irgendwann", "--", "--json"]);
+    assert!(title.err.starts_with("Fehler: "), "{}", title.err);
+}
+
+#[test]
 fn login_refuses_a_url_that_isn_t_one() {
     let (_dir, env) = machine("en_US.UTF-8", None);
 
@@ -413,7 +507,7 @@ fn list_tasks_body(name: &str, tasks: Value) -> String {
 fn read_task(short_id: &str, title: &str) -> Value {
     json!({
         "id": format!("{short_id}-0000"), "shortId": short_id, "title": title, "description": "",
-        "planned": null, "due": { "kind": "date", "date": "2026-12-10" }, "priority": "low",
+        "listId": "3f9a0000-1111", "parentId": null, "planned": null, "due": { "kind": "date", "date": "2026-12-10" }, "priority": "low",
         "completedAt": null, "recurrence": null, "subtasks": []
     })
 }
@@ -495,7 +589,7 @@ fn show_looks_up_a_task_when_no_list_has_that_name() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         result.out,
-        "c0de  [ ] Groceries run › Milk  !low  fällig Morgen\n\
+        "c0de  [ ] Groceries run › Milk  !niedrig  fällig Morgen\n\
          \x20     Oat, please.\n"
     );
     let paths: Vec<String> = requests.iter().map(|r| r.path).collect();
@@ -980,7 +1074,10 @@ fn a_move_within_a_list_has_no_undo_hint() {
 #[test]
 fn undo_names_the_next_occurrence_it_deletes_from_the_open_tasks_read_first() {
     let (url, requests) = fake_server(vec![
-        ok(json!({ "lists": [{ "id": "3f9a0000-1111" }] })),
+        ok(
+            json!({ "lists": [{ "id": "3f9a0000-1111", "name": "Chores", "shortId": "3f9a",
+                              "openCount": 1, "totalCount": 1 }] }),
+        ),
         ok(json!({ "list": { "id": "3f9a0000-1111", "name": "Chores" },
                    "tasks": [one_task("77ab", "Water plants", json!({}))["task"]] })),
         ok(
@@ -1103,16 +1200,13 @@ fn lists_rm_refuses_a_list_with_tasks_without_force() {
     assert_eq!(refused.code, 1);
     assert_eq!(
         refused.err,
-        "“Einkäufe” still has Tasks (5, Completed and Subtasks included), which would be \
+        "“Einkäufe” still has 5 Tasks (Completed and Subtasks included), which would be \
          deleted with it. Add --force to delete it anyway.\n"
     );
 
     let forced = tasks(env, &["lists", "rm", "einkäufe", "--force"]);
     assert_eq!(forced.code, 0, "{}", forced.err);
-    assert_eq!(
-        forced.out,
-        "Deleted the List “Einkäufe” with its Tasks (5).\n"
-    );
+    assert_eq!(forced.out, "Deleted the List “Einkäufe” and its 5 Tasks.\n");
     let requests = requests_of(requests);
     assert_eq!(
         calls(&requests),
@@ -1198,13 +1292,53 @@ fn done_of_a_recurring_task_labels_the_next_occurrence() {
 
 #[test]
 fn one_task_that_fails_reads_like_any_error() {
-    let (url, _requests) = fake_server(vec![not_found()]);
+    let (url, _requests) = fake_server(vec![not_found(), not_found()]);
     let (_dir, env) = machine("en_US.UTF-8", Some(&url));
 
-    let result = tasks(env, &["rm", "zzzz"]);
-
+    let result = tasks(env.clone(), &["rm", "zzzz"]);
     assert_eq!(result.code, 1);
     assert_eq!(result.err, "No Task is called “zzzz”.\n");
+
+    // With --json too: the error on stderr, nothing on stdout.
+    let result = tasks(env, &["rm", "zzzz", "--json"]);
+    assert_eq!(result.code, 1);
+    assert_eq!(result.out, "");
+    let error: Value = serde_json::from_str(&result.err).unwrap();
+    assert_eq!(error["error"]["code"], "task_not_found");
+}
+
+#[test]
+fn one_task_s_json_is_its_answer_as_with_any_command() {
+    let done = json!({ "upserted": [changed("aaaa", "Milk", completed())], "deleted": [],
+                       "undo": "u1" });
+    let (url, _requests) = fake_server(vec![
+        ok(one_task("aaaa", "Milk", json!({}))),
+        ok(done.clone()),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["done", "aaaa", "--json"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(serde_json::from_str::<Value>(&result.out).unwrap(), done);
+}
+
+#[test]
+fn a_write_answer_of_another_shape_is_unexpected_with_json_too() {
+    let (url, _requests) = fake_server(vec![
+        ok(one_task("aaaa", "Milk", json!({}))),
+        ok(json!({ "upserted": [{ "id": "aaaa-0000" }], "deleted": [] })),
+        ok(json!({ "restored": true })),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    for args in [vec!["done", "aaaa", "--json"], vec!["undo", "u1", "--json"]] {
+        let result = tasks(env.clone(), &args);
+        assert_eq!(result.code, 1, "{args:?}");
+        assert_eq!(result.out, "", "{args:?}");
+        let error: Value = serde_json::from_str(&result.err).unwrap();
+        assert_eq!(error["error"]["code"], "unexpected_answer", "{args:?}");
+    }
 }
 
 #[test]

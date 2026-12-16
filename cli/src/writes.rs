@@ -6,9 +6,10 @@
 //! reopening and moving never ask.
 //!
 //! `--json` prints the server's answer as it is: a `TaskChanges`, or for `done`, `reopen` and `rm`
-//! an array with one entry per Task, in the order given. The readable output prints every Task the
-//! answer changed, with the cascades labelled, and for a command that handled one Task and got an
-//! `undo` id (ADR 0004), the `tasks undo` that undoes it. The CLI keeps no record of that id.
+//! of several Tasks an array with one entry per Task, in the order given. The readable output
+//! prints every Task the answer changed, with the cascades labelled, and for a command that handled
+//! one Task and got an `undo` id (ADR 0004), the `tasks undo` that undoes it. The CLI keeps no
+//! record of that id.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +22,10 @@ use crate::date_flags::DateChanges;
 use crate::dates::{TaskDate, Viewer};
 use crate::error::{Error, ScopeAction};
 use crate::i18n::Language;
-use crate::reads::{self, DIM, OneTask, Reader, Style, Task, encode, is_not_found};
+use crate::reads::{
+    self, DIM, ListAnswer, ListTasks, Lists, OneTask, Priority, Session, Style, Task, encode,
+    or_missing,
+};
 
 /// Which Occurrences of a recurring Task a change reaches: `--this` or `--future`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,25 +39,6 @@ impl ApplyTo {
         match self {
             ApplyTo::Occurrence => "occurrence",
             ApplyTo::Future => "future",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum Priority {
-    High,
-    Medium,
-    Low,
-    None,
-}
-
-impl Priority {
-    fn to_json(self) -> Value {
-        match self {
-            Priority::High => json!("high"),
-            Priority::Medium => json!("medium"),
-            Priority::Low => json!("low"),
-            Priority::None => Value::Null,
         }
     }
 }
@@ -81,7 +66,8 @@ pub struct NewTask {
 pub struct TaskEdit {
     pub title: Option<String>,
     pub description: Option<String>,
-    pub priority: Option<Priority>,
+    /// `Some(None)` takes the Priority away.
+    pub priority: Option<Option<Priority>>,
     pub dates: DateChanges,
     pub scope: Option<ApplyTo>,
 }
@@ -105,13 +91,14 @@ pub enum Action {
     Undo,
 }
 
-/// `TaskChanges`: what a write changed. `undo` and other fields are ignored.
+/// `TaskChanges`: what a write changed, and the id that undoes it, if any; other fields are
+/// ignored.
 #[derive(Debug, Default, Deserialize)]
 pub struct Changes {
-    #[serde(default)]
     pub upserted: Vec<Task>,
-    #[serde(default)]
     pub deleted: Vec<String>,
+    #[serde(default)]
+    pub undo: Option<String>,
 }
 
 /// The Task a write is about, read before it: with its Subtasks, and its parent with the parent's
@@ -135,12 +122,12 @@ impl Family {
     /// The recurring Task a change to the target concerns, as the app decides (`seriesTarget`):
     /// the target while it is an open Occurrence, or its parent while that is one. Its Title,
     /// and the target's if it is the parent's Subtask.
-    fn series(&self) -> Option<(String, Option<String>)> {
-        series(&self.target, self.parent.as_ref())
+    fn repeating(&self) -> Option<(String, Option<String>)> {
+        repeating(&self.target, self.parent.as_ref())
     }
 }
 
-fn series(task: &Task, parent: Option<&Task>) -> Option<(String, Option<String>)> {
+fn repeating(task: &Task, parent: Option<&Task>) -> Option<(String, Option<String>)> {
     if task.completed_at.is_some() {
         return None;
     }
@@ -150,17 +137,6 @@ fn series(task: &Task, parent: Option<&Task>) -> Option<(String, Option<String>)
     parent
         .filter(|parent| parent.recurrence.is_some() && parent.completed_at.is_none())
         .map(|parent| (parent.title.clone(), Some(task.title.clone())))
-}
-
-/// A 404 as `missing`: the reference the CLI sent names nothing.
-fn or_missing(missing: impl FnOnce() -> Error) -> impl FnOnce(Error) -> Error {
-    |error| {
-        if is_not_found(&error) {
-            missing()
-        } else {
-            error
-        }
-    }
 }
 
 fn add_known(known: &mut HashMap<String, Task>, task: &Task) {
@@ -179,47 +155,23 @@ fn add_known(known: &mut HashMap<String, Task>, task: &Task) {
 /// The `applyTo` to send: the choice for a change the app would ask about, which then is required;
 /// otherwise "future", which is what the app sends (nothing to choose, so the server's default).
 fn apply_to(
-    series: Option<(String, Option<String>)>,
+    repeating: Option<(String, Option<String>)>,
     scope: Option<ApplyTo>,
     action: ScopeAction,
 ) -> Result<ApplyTo, Error> {
-    match (series, scope) {
+    match (repeating, scope) {
         (None, _) => Ok(ApplyTo::Future),
         (Some(_), Some(scope)) => Ok(scope),
-        (Some((series, subtask)), None) => Err(Error::ScopeRequired {
+        (Some((task, subtask)), None) => Err(Error::ScopeRequired {
             action,
-            series,
+            task,
             subtask,
         }),
     }
 }
 
-/// The writes' requests, on top of the reads'.
-trait Writes {
-    fn send(
-        &self,
-        app: &mut App,
-        method: Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<Value, Error>;
-    fn task(&self, app: &mut App, reference: &str) -> Result<Task, Error>;
-    fn family(&self, app: &mut App, reference: &str) -> Result<Family, Error>;
-    fn list_id(&self, app: &mut App, reference: &str) -> Result<String, Error>;
-}
-
-/// The start of `GET /api/lists/[ref]/tasks`, which resolves a List reference.
-#[derive(Deserialize)]
-struct ResolvedList {
-    list: ListId,
-}
-
-#[derive(Deserialize)]
-struct ListId {
-    id: String,
-}
-
-impl Writes for Reader {
+/// The writes' requests, and the reads they need first.
+impl Session {
     /// A write: the answer's JSON (`null` for none).
     fn send(
         &self,
@@ -251,7 +203,7 @@ impl Writes for Reader {
 
     /// The full id of a List: its name, short id or id.
     fn list_id(&self, app: &mut App, reference: &str) -> Result<String, Error> {
-        self.get::<ResolvedList>(app, &format!("/api/lists/{}/tasks", encode(reference)))
+        self.get::<ListTasks>(app, &format!("/api/lists/{}/tasks", encode(reference)))
             .map(|(_, resolved)| resolved.list.id)
             .map_err(or_missing(|| Error::NoSuchList(reference.to_owned())))
     }
@@ -278,30 +230,30 @@ impl Written {
             known: family.known(),
         }
     }
-}
 
-#[derive(Deserialize)]
-struct FirstLists {
-    lists: Vec<ListId>,
+    /// The answer as `TaskChanges`: one of another shape is an unexpected answer, `--json` or not.
+    fn changes(&self, session: &Session) -> Result<Changes, Error> {
+        session.parse(&self.answer)
+    }
 }
 
 /// `tasks add <title>`: to `-l`, to the first List, or as a Subtask of `--parent`.
 pub fn add(app: &mut App, new: NewTask) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
     let description = new.description.map(|d| description(app, d)).transpose()?;
     let mut known = HashMap::new();
     let (list_id, parent_id, applies) = match &new.parent {
         Some(parent) => {
-            let parent = reader.task(app, parent)?;
-            let applies = apply_to(series(&parent, None), new.scope, ScopeAction::AddSubtask)?;
+            let parent = session.task(app, parent)?;
+            let applies = apply_to(repeating(&parent, None), new.scope, ScopeAction::AddSubtask)?;
             add_known(&mut known, &parent);
             (parent.list_id, Some(parent.id), applies)
         }
         None => {
             let list_id = match &new.list {
-                Some(list) => reader.list_id(app, list)?,
+                Some(list) => session.list_id(app, list)?,
                 None => {
-                    let (_, lists): (_, FirstLists) = reader.get(app, "/api/lists")?;
+                    let (_, lists): (_, Lists) = session.get(app, "/api/lists")?;
                     lists.lists.into_iter().next().ok_or(Error::NoLists)?.id
                 }
             };
@@ -319,9 +271,9 @@ pub fn add(app: &mut App, new: NewTask) -> Result<(), Error> {
     if let Some(description) = description {
         body.insert("description".into(), json!(description));
     }
-    new.dates.write(&mut body, &reader.zone, None);
+    new.dates.write(&mut body, &session.zone, None);
     let body = Value::Object(body);
-    let answer = reader.send(app, Method::Post, "/api/tasks", Some(&body))?;
+    let answer = session.send(app, Method::Post, "/api/tasks", Some(&body))?;
     let target = answer
         .pointer("/upserted/0/id")
         .and_then(Value::as_str)
@@ -333,21 +285,21 @@ pub fn add(app: &mut App, new: NewTask) -> Result<(), Error> {
         target_parent: parent_id,
         known,
     };
-    print_written(app, &reader, written, true)
+    print_written(app, &session, written, true)
 }
 
 /// `tasks edit <task>`: Title, description, Priority, dates and Recurrence. Changing only the
 /// Recurrence needs no scope: it always applies to this and all future Occurrences.
 pub fn edit(app: &mut App, reference: &str, edit: TaskEdit) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
     let description = edit.description.map(|d| description(app, d)).transpose()?;
-    let family = reader.family(app, reference)?;
+    let family = session.family(app, reference)?;
     let fields_change = edit.title.is_some()
         || description.is_some()
         || edit.priority.is_some()
         || edit.dates.changes_dates();
     let applies = if fields_change {
-        apply_to(family.series(), edit.scope, ScopeAction::Edit)?
+        apply_to(family.repeating(), edit.scope, ScopeAction::Edit)?
     } else {
         edit.scope.unwrap_or(ApplyTo::Future)
     };
@@ -360,7 +312,7 @@ pub fn edit(app: &mut App, reference: &str, edit: TaskEdit) -> Result<(), Error>
         body.insert("description".into(), json!(description));
     }
     if let Some(priority) = edit.priority {
-        body.insert("priority".into(), priority.to_json());
+        body.insert("priority".into(), json!(priority));
     }
     let duration = match &family.target.planned {
         Some(TaskDate::Timed {
@@ -368,13 +320,13 @@ pub fn edit(app: &mut App, reference: &str, edit: TaskEdit) -> Result<(), Error>
         }) => *duration_minutes,
         _ => None,
     };
-    edit.dates.write(&mut body, &reader.zone, duration);
+    edit.dates.write(&mut body, &session.zone, duration);
     body.insert("applyTo".into(), json!(applies.as_str()));
     let path = format!("/api/tasks/{}", encode(&family.target.id));
-    let answer = reader.send(app, Method::Patch, &path, Some(&Value::Object(body)))?;
+    let answer = session.send(app, Method::Patch, &path, Some(&Value::Object(body)))?;
     print_written(
         app,
-        &reader,
+        &session,
         Written::new(answer, Action::Edit, &family),
         true,
     )
@@ -383,14 +335,14 @@ pub fn edit(app: &mut App, reference: &str, edit: TaskEdit) -> Result<(), Error>
 /// `tasks mv <task>`: to the top of another List, under a parent (as its last Subtask), or out of
 /// its parent to right after it, as the app's outdent does (`stepMove`).
 pub fn mv(app: &mut App, reference: &str, destination: Destination) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
-    let family = reader.family(app, reference)?;
+    let session = Session::new(app)?;
+    let family = session.family(app, reference)?;
     let body = match destination {
         Destination::List(list) => {
-            json!({ "listId": reader.list_id(app, &list)?, "parentId": null })
+            json!({ "listId": session.list_id(app, &list)?, "parentId": null })
         }
         Destination::Parent(parent) => {
-            let parent = reader.task(app, &parent)?;
+            let parent = session.task(app, &parent)?;
             json!({ "listId": parent.list_id, "parentId": parent.id })
         }
         Destination::Top => {
@@ -403,10 +355,10 @@ pub fn mv(app: &mut App, reference: &str, destination: Destination) -> Result<()
         }
     };
     let path = format!("/api/tasks/{}/move", encode(&family.target.id));
-    let answer = reader.send(app, Method::Post, &path, Some(&body))?;
+    let answer = session.send(app, Method::Post, &path, Some(&body))?;
     print_written(
         app,
-        &reader,
+        &session,
         Written::new(answer, Action::Mv, &family),
         true,
     )
@@ -414,24 +366,19 @@ pub fn mv(app: &mut App, reference: &str, destination: Destination) -> Result<()
 
 /// `tasks done <task>…`.
 pub fn done(app: &mut App, references: &[String]) -> Result<(), Error> {
-    each(app, references, |app, reader, reference| {
-        let family = reader.family(app, reference)?;
-        let body = json!({ "timeZone": reader.zone });
+    each(app, references, |app, session, reference| {
+        let family = session.family(app, reference)?;
+        let body = json!({ "timeZone": session.zone });
         let path = format!("/api/tasks/{}/complete", encode(&family.target.id));
-        let answer = reader.send(app, Method::Post, &path, Some(&body))?;
+        let answer = session.send(app, Method::Post, &path, Some(&body))?;
         Ok(Written::new(answer, Action::Done, &family))
     })
 }
 
-#[derive(Deserialize)]
-struct ListTasks {
-    tasks: Vec<Task>,
-}
-
 /// `tasks reopen <task>…`.
 pub fn reopen(app: &mut App, references: &[String]) -> Result<(), Error> {
-    each(app, references, |app, reader, reference| {
-        let family = reader.family(app, reference)?;
+    each(app, references, |app, session, reference| {
+        let family = session.family(app, reference)?;
         let mut known = family.known();
         // Reopening an Occurrence may delete the current one it created: read it first, to say
         // which it was.
@@ -442,13 +389,13 @@ pub fn reopen(app: &mut App, references: &[String]) -> Result<(), Error> {
                 .is_some_and(|p| p.recurrence.is_some());
         if recurs && !app.json {
             let path = format!("/api/lists/{}/tasks", encode(&family.target.list_id));
-            let (_, list): (_, ListTasks) = reader.get(app, &path)?;
+            let (_, list): (_, ListTasks) = session.get(app, &path)?;
             for task in &list.tasks {
                 add_known(&mut known, task);
             }
         }
         let path = format!("/api/tasks/{}/reopen", encode(&family.target.id));
-        let answer = reader.send(app, Method::Post, &path, Some(&json!({})))?;
+        let answer = session.send(app, Method::Post, &path, Some(&json!({})))?;
         Ok(Written {
             known,
             ..Written::new(answer, Action::Reopen, &family)
@@ -458,37 +405,43 @@ pub fn reopen(app: &mut App, references: &[String]) -> Result<(), Error> {
 
 /// `tasks rm <task>…`.
 pub fn rm(app: &mut App, references: &[String], scope: Option<ApplyTo>) -> Result<(), Error> {
-    each(app, references, |app, reader, reference| {
-        let family = reader.family(app, reference)?;
-        let applies = apply_to(family.series(), scope, ScopeAction::Delete)?;
+    each(app, references, |app, session, reference| {
+        let family = session.family(app, reference)?;
+        let applies = apply_to(family.repeating(), scope, ScopeAction::Delete)?;
         let path = format!(
             "/api/tasks/{}?applyTo={}&timeZone={}",
             encode(&family.target.id),
             applies.as_str(),
-            encode(&reader.zone)
+            encode(&session.zone)
         );
-        let answer = reader.send(app, Method::Delete, &path, None)?;
+        let answer = session.send(app, Method::Delete, &path, None)?;
         Ok(Written::new(answer, Action::Rm, &family))
     })
 }
 
-/// Runs `write` for each Task on its own and fails if any failed. Readable output prints each
-/// one's changes and reports each failure on stderr; a single Task's failure reads like any
-/// command's. `--json` prints an array instead, one entry per Task: its answer, or its
-/// `{ "error" }` with the `ref`; stderr then only says that some failed.
+/// Runs `write` for each Task on its own and fails if any failed. One Task reads like any
+/// command, `--json` or not. Of several, readable output prints each one's changes and reports
+/// each failure on stderr; `--json` prints an array, one entry per Task: its answer, or its
+/// `{ "error" }` with the `ref`. stderr then only says that some failed.
 fn each(
     app: &mut App,
     references: &[String],
-    mut write: impl FnMut(&mut App, &Reader, &str) -> Result<Written, Error>,
+    mut write: impl FnMut(&mut App, &Session, &str) -> Result<Written, Error>,
 ) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
+    if let [reference] = references {
+        let written = write(app, &session, reference)?;
+        return print_written(app, &session, written, true);
+    }
     let mut answers = Vec::new();
     let mut failed = 0;
     for reference in references {
-        match write(app, &reader, reference) {
-            Err(error) if references.len() == 1 && !app.json => return Err(error),
-            Ok(written) if app.json => answers.push(written.answer),
-            Ok(written) => print_written(app, &reader, written, references.len() == 1)?,
+        match write(app, &session, reference) {
+            Ok(written) if app.json => {
+                written.changes(&session)?;
+                answers.push(written.answer);
+            }
+            Ok(written) => print_written(app, &session, written, false)?,
             Err(error) => {
                 failed += 1;
                 if app.json {
@@ -519,18 +472,14 @@ fn each(
 /// gives no hint: only the latest action can be undone.
 fn print_written(
     app: &mut App,
-    reader: &Reader,
+    session: &Session,
     written: Written,
     hint: bool,
 ) -> Result<(), Error> {
+    let mut changes = written.changes(session)?;
     if app.json {
         return app.print_json(&written.answer).map_err(Error::from);
     }
-    let unexpected = || Error::UnexpectedAnswer {
-        url: reader.client.url.clone(),
-    };
-    let mut changes: Changes =
-        serde_json::from_value(written.answer.clone()).map_err(|_| unexpected())?;
     let mut known = written.known;
     let context = Context {
         action: written.action,
@@ -538,9 +487,9 @@ fn print_written(
         target_parent: written.target_parent,
         before: known.keys().cloned().collect(),
     };
-    fill_short_ids(app, reader, &mut changes, &mut known);
+    fill_short_ids(app, session, &mut changes, &mut known);
     let mut text = render_changes(&changes, &context, &known, &app.viewer(), app.color);
-    if let Some(hint) = undo_hint(&written.answer, app.language).filter(|_| hint) {
+    if let Some(hint) = undo_hint(changes.undo.as_deref(), app.language).filter(|_| hint) {
         text.push_str(&format!("{hint}\n"));
     }
     write!(app.out, "{text}").map_err(Error::from)
@@ -548,9 +497,8 @@ fn print_written(
 
 /// The line that ends the readable output of a command that handled one Task and got an answer
 /// carrying `undo`: completing, deleting, or moving to another List.
-pub fn undo_hint(answer: &Value, language: Language) -> Option<String> {
-    let id = answer.get("undo").and_then(Value::as_str)?;
-    Some(language.t("change.undo_hint", &[("id", id)]))
+pub fn undo_hint(undo: Option<&str>, language: Language) -> Option<String> {
+    Some(language.t("change.undo_hint", &[("id", undo?)]))
 }
 
 /// `tasks undo <id>`: puts back the exact state before the action that answered with `id`.
@@ -558,13 +506,13 @@ pub fn undo_hint(answer: &Value, language: Language) -> Option<String> {
 /// Undoing a completion or a skip deletes the next Occurrence it created, which the answer names
 /// only by id; so the readable output first reads every List's open Tasks, where that one is.
 pub fn undo(app: &mut App, id: &str) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
     let mut known = HashMap::new();
     if !app.json {
-        open_tasks(app, &reader, &mut known);
+        open_tasks(app, &session, &mut known);
     }
     let body = json!({ "undoId": id });
-    let answer = reader
+    let answer = session
         .send(app, Method::Post, "/api/undo", Some(&body))
         .map_err(undo_refusal)?;
     let written = Written {
@@ -574,7 +522,7 @@ pub fn undo(app: &mut App, id: &str) -> Result<(), Error> {
         target_parent: None,
         known,
     };
-    print_written(app, &reader, written, false)
+    print_written(app, &session, written, false)
 }
 
 /// An Undo the server refused, by its `code`: `undo_unavailable` (no such record, or one that
@@ -594,13 +542,13 @@ fn undo_refusal(error: Error) -> Error {
 }
 
 /// Adds every List's open Tasks to `known`. A failed read only costs Titles in the output.
-fn open_tasks(app: &mut App, reader: &Reader, known: &mut HashMap<String, Task>) {
-    let Ok((_, lists)) = reader.get::<FirstLists>(app, "/api/lists") else {
+fn open_tasks(app: &mut App, session: &Session, known: &mut HashMap<String, Task>) {
+    let Ok((_, lists)) = session.get::<Lists>(app, "/api/lists") else {
         return;
     };
     for list in lists.lists {
         let path = format!("/api/lists/{}/tasks", encode(&list.id));
-        if let Ok((_, list)) = reader.get::<ListTasks>(app, &path) {
+        if let Ok((_, list)) = session.get::<ListTasks>(app, &path) {
             for task in &list.tasks {
                 add_known(known, task);
             }
@@ -613,13 +561,13 @@ fn open_tasks(app: &mut App, reader: &Reader, known: &mut HashMap<String, Task>)
 /// read fails, the change still happened: the id's first 8 characters stand in.
 fn fill_short_ids(
     app: &mut App,
-    reader: &Reader,
+    session: &Session,
     changes: &mut Changes,
     known: &mut HashMap<String, Task>,
 ) {
     for task in &mut changes.upserted {
         if !known.contains_key(&task.id)
-            && let Ok(read) = reader.task(app, &task.id)
+            && let Ok(read) = session.task(app, &task.id)
         {
             add_known(known, &read);
         }
@@ -689,11 +637,7 @@ pub fn render_changes(
         task: task.clone(),
     });
     let deleted = changes.deleted.iter().map(|id| Entry {
-        task: known.get(id).cloned().unwrap_or_else(|| Task {
-            id: id.clone(),
-            short_id: id.chars().take(8).collect(),
-            ..placeholder()
-        }),
+        task: known.get(id).cloned().unwrap_or_else(|| placeholder(id)),
         label: Some("change.deleted"),
     });
     let mut entries: Vec<Entry> = changed.chain(deleted).collect();
@@ -742,101 +686,63 @@ pub fn render_changes(
 }
 
 /// A Task the CLI knows nothing about but its id.
-fn placeholder() -> Task {
-    serde_json::from_value(json!({ "title": "" })).expect("a Task needs only a Title")
-}
-
-/// A List as `GET /api/lists` answers it, with what `lists rm` needs to know.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ListCount {
-    id: String,
-    name: String,
-    short_id: String,
-    total_count: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct ListCounts {
-    lists: Vec<Value>,
+fn placeholder(id: &str) -> Task {
+    let task = json!({ "id": id, "listId": "", "title": "", "description": "" });
+    Task {
+        short_id: id.chars().take(8).collect(),
+        ..serde_json::from_value(task).expect("a Task needs no more")
+    }
 }
 
 /// `GET /api/lists`: each List as it came, and parsed.
-fn list_counts(app: &mut App, reader: &Reader) -> Result<Vec<(Value, ListCount)>, Error> {
-    let unexpected = || Error::UnexpectedAnswer {
-        url: reader.client.url.clone(),
-    };
-    let (_, answer): (_, ListCounts) = reader.get(app, "/api/lists")?;
-    answer
-        .lists
-        .into_iter()
-        .map(|json| {
-            let parsed = serde_json::from_value(json.clone()).map_err(|_| unexpected())?;
-            Ok((json, parsed))
-        })
-        .collect()
-}
-
-#[derive(Deserialize)]
-struct ListAnswer {
-    list: NamedList,
-}
-
-#[derive(Deserialize)]
-struct NamedList {
-    id: String,
-    name: String,
-}
-
-fn list_answer(reader: &Reader, answer: &Value) -> Result<NamedList, Error> {
-    serde_json::from_value::<ListAnswer>(answer.clone())
-        .map(|answer| answer.list)
-        .map_err(|_| Error::UnexpectedAnswer {
-            url: reader.client.url.clone(),
-        })
+fn list_summaries(
+    app: &mut App,
+    session: &Session,
+) -> Result<Vec<(Value, reads::ListSummary)>, Error> {
+    let (json, lists): (_, Lists) = session.get(app, "/api/lists")?;
+    let json = json["lists"].as_array().cloned().unwrap_or_default();
+    Ok(json.into_iter().zip(lists.lists).collect())
 }
 
 /// `tasks lists add <name>`: a new List at the end.
 pub fn lists_add(app: &mut App, name: &str) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
     let body = json!({ "name": name });
-    let answer = reader.send(app, Method::Post, "/api/lists", Some(&body))?;
+    let answer = session.send(app, Method::Post, "/api/lists", Some(&body))?;
+    let ListAnswer { list } = session.parse(&answer)?;
     if app.json {
         return app.print_json(&answer).map_err(Error::from);
     }
-    let list = list_answer(&reader, &answer)?;
-    let short_id = list_counts(app, &reader)?
+    let short_id = list_summaries(app, &session)?
         .into_iter()
-        .find(|(_, count)| count.id == list.id)
-        .map_or(list.id, |(_, count)| count.short_id);
+        .find(|(_, summary)| summary.id == list.id)
+        .map_or(list.id, |(_, summary)| summary.short_id);
     let text = app.t("lists.added", &[("name", &list.name), ("id", &short_id)]);
     writeln!(app.out, "{text}").map_err(Error::from)
 }
 
 /// `tasks lists rename <list> <name>`.
 pub fn lists_rename(app: &mut App, reference: &str, name: &str) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
     let body = json!({ "name": name });
     let path = format!("/api/lists/{}", encode(reference));
-    let answer = reader
+    let answer = session
         .send(app, Method::Patch, &path, Some(&body))
         .map_err(or_missing(|| Error::NoSuchList(reference.to_owned())))?;
-    if app.json {
-        return app.print_json(&answer).map_err(Error::from);
-    }
-    let list = list_answer(&reader, &answer)?;
-    let text = app.t("lists.renamed", &[("name", &list.name)]);
-    writeln!(app.out, "{text}").map_err(Error::from)
+    let ListAnswer { list } = session.parse(&answer)?;
+    app.print(&answer, |app| {
+        format!("{}\n", app.t("lists.renamed", &[("name", &list.name)]))
+    })
 }
 
 /// `tasks lists rm <list>`: refuses a List that has Tasks, Completed ones and Subtasks included,
 /// unless `force`. `--json` prints the List as `GET /api/lists` described it.
 pub fn lists_rm(app: &mut App, reference: &str, force: bool) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
-    let id = reader.list_id(app, reference)?;
-    let (json, list) = list_counts(app, &reader)?
+    let session = Session::new(app)?;
+    let id = session.list_id(app, reference)?;
+    let (json, list) = list_summaries(app, &session)?
         .into_iter()
-        .find(|(_, count)| count.id == id)
+        .find(|(_, summary)| summary.id == id)
         .ok_or_else(|| Error::NoSuchList(reference.to_owned()))?;
     if list.total_count > 0 && !force {
         return Err(Error::ListNotEmpty {
@@ -844,25 +750,18 @@ pub fn lists_rm(app: &mut App, reference: &str, force: bool) -> Result<(), Error
             count: list.total_count,
         });
     }
-    reader.send(
+    session.send(
         app,
         Method::Delete,
         &format!("/api/lists/{}", encode(&id)),
         None,
     )?;
-    if app.json {
-        return app
-            .print_json(&json!({ "list": json, "deleted": true }))
-            .map_err(Error::from);
-    }
-    let text = app.t(
-        "lists.deleted",
-        &[
-            ("name", &list.name),
-            ("count", &list.total_count.to_string()),
-        ],
-    );
-    writeln!(app.out, "{text}").map_err(Error::from)
+    app.print(&json!({ "list": json, "deleted": true }), |app| {
+        let text = app
+            .language
+            .plural("lists.deleted", list.total_count, &[("name", &list.name)]);
+        format!("{text}\n")
+    })
 }
 
 #[cfg(test)]
@@ -935,7 +834,7 @@ mod tests {
 
     /// Completing a recurring Task with a Subtask: the Subtask is completed with it, and the next
     /// Occurrence appears with its own Subtask.
-    fn completed_series() -> (Changes, HashMap<String, Task>) {
+    fn completed_repeating() -> (Changes, HashMap<String, Task>) {
         let parent = |extra| task("3f9a", "Water plants", with(weekly(), extra));
         let before = [
             parent(json!({ "due": day("2026-12-09") })),
@@ -954,6 +853,7 @@ mod tests {
                 task("c0de", "Fetch can", json!({ "parentId": "77ab-0000" })),
             ],
             deleted: vec![],
+            undo: None,
         };
         (filled(changes, &known), known)
     }
@@ -973,7 +873,7 @@ mod tests {
 
     #[test]
     fn done_labels_the_cascade_and_the_next_occurrence() {
-        let (changes, known) = completed_series();
+        let (changes, known) = completed_repeating();
         let context = context(Action::Done, "3f9a", &known);
         assert_eq!(
             render_changes(&changes, &context, &known, &viewer(Language::En), false),
@@ -1001,6 +901,7 @@ mod tests {
         let changes = Changes {
             upserted: vec![],
             deleted: vec!["3f9a-0000".into(), "b21c-0000".into(), "e9e9e9e9-1".into()],
+            undo: None,
         };
         let context = context(Action::Rm, "3f9a", &known);
         assert_eq!(
@@ -1019,20 +920,21 @@ mod tests {
 
     #[test]
     fn rm_this_occurrence_shows_the_next_one() {
-        let series = task(
+        let standup = task(
             "3f9a",
             "Standup",
             with(weekly(), json!({ "due": day("2026-12-09") })),
         );
-        let known = known(std::slice::from_ref(&series));
+        let known = known(std::slice::from_ref(&standup));
         let next = Task {
             due: serde_json::from_value(day("2026-12-16")).unwrap(),
-            ..series.clone_with_id("77ab-0000")
+            ..standup.clone_with_id("77ab-0000")
         };
         let changes = filled(
             Changes {
                 upserted: vec![next],
                 deleted: vec!["3f9a-0000".into()],
+                undo: None,
             },
             &known,
         );
@@ -1062,6 +964,7 @@ mod tests {
                     task("3f9a", "Party", json!({})),
                 ],
                 deleted: vec![],
+                undo: None,
             },
             &known,
         );
@@ -1087,6 +990,7 @@ mod tests {
                 json!({ "parentId": "3f9a-0000", "priority": "high" }),
             ))],
             deleted: vec![],
+            undo: None,
         };
         let context = Context {
             target_parent: Some("3f9a-0000".into()),
@@ -1100,18 +1004,27 @@ mod tests {
 
     #[test]
     fn the_undo_hint_is_for_an_answer_with_an_undo_id() {
-        let answer = json!({ "upserted": [], "deleted": [], "undo": "u1" });
+        let undo = |answer: Value| {
+            serde_json::from_value::<Changes>(with(
+                json!({ "upserted": [], "deleted": [] }),
+                answer,
+            ))
+            .unwrap()
+            .undo
+        };
+        let id = undo(json!({ "undo": "u1" }));
         assert_eq!(
-            undo_hint(&answer, Language::En).as_deref(),
+            undo_hint(id.as_deref(), Language::En).as_deref(),
             Some("undo: tasks undo u1")
         );
         assert_eq!(
-            undo_hint(&answer, Language::De).as_deref(),
+            undo_hint(id.as_deref(), Language::De).as_deref(),
             Some("rückgängig: tasks undo u1")
         );
         // A move within a List answers `undo: null`; an edit has no `undo`.
-        assert_eq!(undo_hint(&json!({ "undo": null }), Language::En), None);
-        assert_eq!(undo_hint(&json!({ "upserted": [] }), Language::En), None);
+        assert_eq!(undo(json!({ "undo": null })), None);
+        assert_eq!(undo(json!({})), None);
+        assert_eq!(undo_hint(None, Language::En), None);
     }
 
     #[test]
@@ -1144,7 +1057,7 @@ mod tests {
 
     #[test]
     fn the_occurrence_scope_is_asked_where_the_app_asks() {
-        let series_task = task(
+        let repeating_task = task(
             "3f9a",
             "Standup",
             with(weekly(), json!({ "due": day("2026-12-09") })),
@@ -1153,25 +1066,28 @@ mod tests {
         let subtask = task("c0de", "Notes", json!({ "parentId": "3f9a-0000" }));
         let completed = Task {
             completed_at: Some("2026-12-09T09:00:00Z".into()),
-            ..series_task.clone()
+            ..repeating_task.clone()
         };
 
         // An open recurring Task, or a Subtask of one, needs a choice.
-        assert_eq!(series(&series_task, None), Some(("Standup".into(), None)));
         assert_eq!(
-            series(&subtask, Some(&series_task)),
+            repeating(&repeating_task, None),
+            Some(("Standup".into(), None))
+        );
+        assert_eq!(
+            repeating(&subtask, Some(&repeating_task)),
             Some(("Standup".into(), Some("Notes".into())))
         );
         // A one-off Task, a Completed Occurrence, or a Subtask of one doesn't.
-        assert_eq!(series(&plain, None), None);
-        assert_eq!(series(&completed, None), None);
-        assert_eq!(series(&subtask, Some(&completed)), None);
+        assert_eq!(repeating(&plain, None), None);
+        assert_eq!(repeating(&completed, None), None);
+        assert_eq!(repeating(&subtask, Some(&completed)), None);
 
-        let required = apply_to(series(&series_task, None), None, ScopeAction::Edit);
+        let required = apply_to(repeating(&repeating_task, None), None, ScopeAction::Edit);
         assert!(matches!(required, Err(Error::ScopeRequired { .. })));
         assert_eq!(
             apply_to(
-                series(&series_task, None),
+                repeating(&repeating_task, None),
                 Some(ApplyTo::Occurrence),
                 ScopeAction::Edit
             )
@@ -1181,7 +1097,7 @@ mod tests {
         // Nothing to ask: what the app sends.
         assert_eq!(
             apply_to(
-                series(&plain, None),
+                repeating(&plain, None),
                 Some(ApplyTo::Occurrence),
                 ScopeAction::Edit
             )
@@ -1194,7 +1110,7 @@ mod tests {
     fn the_scope_error_names_both_flags() {
         let error = |action, subtask: Option<&str>| Error::ScopeRequired {
             action,
-            series: "Standup".into(),
+            task: "Standup".into(),
             subtask: subtask.map(str::to_owned),
         };
         assert_eq!(

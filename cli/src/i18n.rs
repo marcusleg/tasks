@@ -46,16 +46,38 @@ impl Language {
         self.messages().contains_key(key)
     }
 
+    /// The message `key`, if there is one.
+    pub fn get(self, key: &str) -> Option<&'static str> {
+        self.messages().get(key).map(String::as_str)
+    }
+
     /// The message `key`, with each `{name}` replaced by its value from `args`.
     pub fn t(self, key: &str, args: &[(&str, &str)]) -> String {
         let template = self
-            .messages()
             .get(key)
             .unwrap_or_else(|| panic!("no message {key:?}"));
-        args.iter().fold(template.clone(), |text, (name, value)| {
-            text.replace(&format!("{{{name}}}"), value)
-        })
+        args.iter()
+            .fold(template.to_owned(), |text, (name, value)| {
+                text.replace(&format!("{{{name}}}"), value)
+            })
     }
+
+    /// The message for `count` of something: `key.one` for 1, `key.other` otherwise, which is
+    /// the plural rule of both Languages; `{count}` and `args` filled in.
+    pub fn plural(self, key: &str, count: u64, args: &[(&str, &str)]) -> String {
+        let form = if count == 1 { "one" } else { "other" };
+        let count = count.to_string();
+        let args: Vec<(&str, &str)> = std::iter::once(("count", count.as_str()))
+            .chain(args.iter().copied())
+            .collect();
+        self.t(&format!("{key}.{form}"), &args)
+    }
+}
+
+/// Every message key.
+#[cfg(test)]
+pub fn keys() -> impl Iterator<Item = &'static String> {
+    EN.keys()
 }
 
 /// The locale the machine asks for: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set.
@@ -129,6 +151,41 @@ mod tests {
                 "placeholders of {key}"
             );
         }
+    }
+
+    #[test]
+    fn every_plural_has_both_forms() {
+        for key in EN.keys() {
+            if let Some(base) = key.strip_suffix(".one") {
+                assert!(EN.contains_key(&format!("{base}.other")), "{base}.other");
+            }
+            if let Some(base) = key.strip_suffix(".other") {
+                assert!(EN.contains_key(&format!("{base}.one")), "{base}.one");
+            }
+        }
+    }
+
+    #[test]
+    fn counts_take_their_plural_form() {
+        let deleted = |language: Language, count| {
+            language.plural("lists.deleted", count, &[("name", "Work")])
+        };
+        assert_eq!(
+            deleted(Language::En, 1),
+            "Deleted the List “Work” and its 1 Task."
+        );
+        assert_eq!(
+            deleted(Language::En, 3),
+            "Deleted the List “Work” and its 3 Tasks."
+        );
+        assert_eq!(
+            deleted(Language::De, 1),
+            "Liste „Work“ mit 1 Aufgabe gelöscht."
+        );
+        assert_eq!(
+            deleted(Language::De, 0),
+            "Liste „Work“ mit 0 Aufgaben gelöscht."
+        );
     }
 
     #[test]

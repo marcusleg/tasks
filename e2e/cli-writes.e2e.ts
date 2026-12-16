@@ -83,10 +83,10 @@ test('add, edit, done, reopen, mv and rm Tasks', async ({ page }) => {
 	});
 
 	// Completing the parent completes its Subtask; reopening it reopens that one too.
-	const [done] = await json<Changes[]>(tasks, 'done', milk.id);
+	const done = await json<Changes>(tasks, 'done', milk.id);
 	expect(byId(done, milk.id)?.completedAt).toBeTruthy();
 	expect(byId(done, oat.id)?.completedAt).toBeTruthy();
-	const [reopened] = await json<Changes[]>(tasks, 'reopen', milk.id);
+	const reopened = await json<Changes>(tasks, 'reopen', milk.id);
 	expect(byId(reopened, milk.id)?.completedAt).toBeNull();
 	expect(byId(reopened, oat.id)?.completedAt).toBeNull();
 
@@ -108,7 +108,7 @@ test('add, edit, done, reopen, mv and rm Tasks', async ({ page }) => {
 	]);
 	expect(await fails(tasks, 'mv', bread.id, '--top')).toMatchObject({ code: 'not_a_subtask' });
 
-	const [removed] = await json<Changes[]>(tasks, 'rm', milk.id);
+	const removed = await json<Changes>(tasks, 'rm', milk.id);
 	expect(removed.deleted.toSorted()).toEqual([milk.id, oat.id].toSorted());
 	const shown = await json<{ lists: { tasks: TaskJson[] }[] }>(tasks, 'show', 'Groceries');
 	expect(shown.lists[0].tasks.map((task) => task.title)).toEqual(['Butter', 'Bread']);
@@ -188,7 +188,7 @@ async function onlyTask(tasks: Tasks): Promise<TaskJson> {
 
 /** `tasks done` of a recurring Task: the completed one and the next Occurrence. */
 async function complete(tasks: Tasks, task: TaskJson): Promise<TaskJson> {
-	const [changes] = await json<Changes[]>(tasks, 'done', task.id);
+	const changes = await json<Changes>(tasks, 'done', task.id);
 	expect(byId(changes, task.id)?.completedAt).toBeTruthy();
 	const next = changes.upserted.find((other) => other.id !== task.id);
 	expect(next).toMatchObject({ completedAt: null, recurrence: { frequency: 'weekly' } });
@@ -223,9 +223,7 @@ test('edit and rm of a recurring Task need --this or --future', async ({ page })
 	expect(await fails(tasks, 'edit', first.id, '--title', 'Water once')).toMatchObject({
 		code: 'scope_required'
 	});
-	const refused = await tasks('rm', first.id, '--json');
-	expect(refused.code).toBe(1);
-	expect(JSON.parse(refused.stdout)[0].error.code).toBe('scope_required');
+	expect(await fails(tasks, 'rm', first.id)).toMatchObject({ code: 'scope_required' });
 	expect((await onlyTask(tasks)).title).toBe('Water plants');
 
 	// This Occurrence: the next one has the series' Title again.
@@ -239,13 +237,13 @@ test('edit and rm of a recurring Task need --this or --future', async ({ page })
 	expect(third).toMatchObject({ title: 'Water all', planned: { date: '2027-03-24' } });
 
 	// Deleting This Occurrence skips to the next.
-	const [skipped] = await json<Changes[]>(tasks, 'rm', third.id, '--this');
+	const skipped = await json<Changes>(tasks, 'rm', third.id, '--this');
 	expect(skipped.deleted).toEqual([third.id]);
 	const fourth = skipped.upserted.find((task) => task.id !== third.id);
 	expect(fourth).toMatchObject({ title: 'Water all', planned: { date: '2027-03-31' } });
 
 	// Deleting this and all future ends the series.
-	const [ended] = await json<Changes[]>(tasks, 'rm', (fourth as TaskJson).id, '--future');
+	const ended = await json<Changes>(tasks, 'rm', (fourth as TaskJson).id, '--future');
 	expect(ended).toMatchObject({ upserted: [], deleted: [(fourth as TaskJson).id] });
 	const shown = await json<{ lists: { tasks: TaskJson[] }[] }>(tasks, 'show', 'My Tasks');
 	expect(shown.lists[0].tasks).toEqual([]);

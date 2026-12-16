@@ -5,25 +5,14 @@
 //!
 //! A value the CLI can't read is a usage error (exit 2) that lists the accepted forms. The domain's
 //! rules (a recurring Task needs a date; a Task and its Subtasks can't both recur) are the
-//! server's to enforce.
+//! server's to enforce. Keywords are English only, in any case: `today`, `Fri`, `NONE`.
 
 use jiff::Span;
 use jiff::civil::{Date, DateTime, Time, Weekday};
 use serde_json::{Map, Value, json};
 
-/// The day forms, without a time: for usage errors of `--until` and `agenda --from/--to`.
-macro_rules! day_forms {
-    () => {
-        "YYYY-MM-DD, today, tomorrow, mon…sun (the next one after today), +Nd, +Nw"
-    };
-}
-pub const DAY_FORMS: &str = day_forms!();
-
-/// The date forms, for usage errors of `--planned` and `--due`.
-pub const DATE_FORMS: &str = concat!(
-    day_forms!(),
-    ", any of these with a 24-hour time (\"fri 9:30\"), YYYY-MM-DDTHH:mm or \"YYYY-MM-DD HH:mm\""
-);
+use crate::dates::{Anchor, Frequency, Recurrence, RecurrenceEnd};
+use crate::usage::Problem;
 
 /// The Duration of a Planned Date when it isn't given: the server's default for a new Task.
 pub const DEFAULT_DURATION_MINUTES: u32 = 30;
@@ -73,21 +62,21 @@ fn iso_day(text: &str) -> Option<Date> {
     shaped.then(|| text.parse().ok()).flatten()
 }
 
-/// A weekday word: `mon`…`sun`, or the full name.
+/// A weekday word: `mon`…`sun`.
 fn weekday(word: &str) -> Option<Weekday> {
-    const NAMES: [(&str, &str, Weekday); 7] = [
-        ("mon", "monday", Weekday::Monday),
-        ("tue", "tuesday", Weekday::Tuesday),
-        ("wed", "wednesday", Weekday::Wednesday),
-        ("thu", "thursday", Weekday::Thursday),
-        ("fri", "friday", Weekday::Friday),
-        ("sat", "saturday", Weekday::Saturday),
-        ("sun", "sunday", Weekday::Sunday),
+    const NAMES: [(&str, Weekday); 7] = [
+        ("mon", Weekday::Monday),
+        ("tue", Weekday::Tuesday),
+        ("wed", Weekday::Wednesday),
+        ("thu", Weekday::Thursday),
+        ("fri", Weekday::Friday),
+        ("sat", Weekday::Saturday),
+        ("sun", Weekday::Sunday),
     ];
     NAMES
         .iter()
-        .find(|(short, long, _)| word == *short || word == *long)
-        .map(|(_, _, day)| *day)
+        .find(|(name, _)| word == *name)
+        .map(|(_, day)| *day)
 }
 
 /// `+Nd` or `+Nw`: N days or weeks from today.
@@ -122,7 +111,7 @@ fn time(text: &str) -> Option<Time> {
     Time::new(number(hour)?, number(minute)?, 0, 0).ok()
 }
 
-/// A date flag's value, read against `today`; `None` when it isn't one of [`DATE_FORMS`].
+/// A date flag's value, read against `today`; `None` when it isn't one of the date forms.
 pub fn parse_when(text: &str, today: Date) -> Option<When> {
     let text = text.trim().to_ascii_lowercase();
     // `YYYY-MM-DDTHH:mm`: the `T` directly between the day and the time. Text shaped like it
@@ -169,14 +158,14 @@ pub fn parse_duration(text: &str) -> Option<u32> {
 }
 
 /// `--every`: a frequency and its interval.
-fn parse_every(text: &str) -> Option<(&'static str, u32)> {
+fn parse_every(text: &str) -> Option<(Frequency, u32)> {
     let text = text.trim().to_ascii_lowercase();
     // A word means once per unit: `week`.
     let word = match text.as_str() {
-        "day" => Some("daily"),
-        "week" => Some("weekly"),
-        "month" => Some("monthly"),
-        "year" => Some("yearly"),
+        "day" => Some(Frequency::Daily),
+        "week" => Some(Frequency::Weekly),
+        "month" => Some(Frequency::Monthly),
+        "year" => Some(Frequency::Yearly),
         _ => None,
     };
     if let Some(frequency) = word {
@@ -185,10 +174,10 @@ fn parse_every(text: &str) -> Option<(&'static str, u32)> {
     // Otherwise a count and a unit's letter: `2w`.
     let (count, unit) = split_last(&text)?;
     let frequency = match unit {
-        'd' => "daily",
-        'w' => "weekly",
-        'm' => "monthly",
-        'y' => "yearly",
+        'd' => Frequency::Daily,
+        'w' => Frequency::Weekly,
+        'm' => Frequency::Monthly,
+        'y' => Frequency::Yearly,
         _ => return None,
     };
     let interval = number::<u32>(count).filter(|n| *n > 0)?;
@@ -206,17 +195,32 @@ fn parse_weekdays(text: &str) -> Option<Vec<u8>> {
     Some(days.into_iter().map(|day| day as u8).collect())
 }
 
-/// The flags a Task's dates and Recurrence come from, as given.
-#[derive(Clone, Debug, Default)]
+/// The flags a Task's dates and Recurrence come from, as given: `add` and `edit` take them.
+/// Their help is in the messages (`help.arg.*`).
+#[derive(Clone, Debug, Default, clap::Args)]
+#[group(skip)]
 pub struct DateFlags {
+    #[arg(long, value_name = "DATE")]
     pub planned: Option<String>,
-    pub due: Option<String>,
+    #[arg(long, value_name = "DURATION", requires = "planned")]
     pub duration: Option<String>,
+    #[arg(long, value_name = "DATE")]
+    pub due: Option<String>,
+    #[arg(long, value_name = "EVERY")]
     pub every: Option<String>,
+    #[arg(long, value_name = "DAYS", requires = "every")]
     pub on: Option<String>,
+    #[arg(long, requires = "every")]
     pub from_completion: bool,
+    #[arg(
+        long,
+        value_name = "DATE",
+        requires = "every",
+        conflicts_with = "times"
+    )]
     pub until: Option<String>,
-    pub times: Option<u32>,
+    #[arg(long, value_name = "N", requires = "every")]
+    pub times: Option<String>,
 }
 
 /// A Planned Date to set: all day, or timed with the Duration given (if any).
@@ -231,28 +235,23 @@ pub enum Planned {
 pub struct DateChanges {
     pub planned: Option<Option<Planned>>,
     pub due: Option<Option<When>>,
-    /// A `SerializedRecurrence`, or `null` to stop repeating.
-    pub recurrence: Option<Value>,
-}
-
-/// A flag's value the CLI can't read: the message of a usage error.
-pub fn invalid(flag: &str, value: &str, forms: &str) -> String {
-    format!("invalid value '{value}' for '{flag}': use {forms}")
+    /// `Some(None)` stops repeating.
+    pub recurrence: Option<Option<Recurrence>>,
 }
 
 /// `none`, or a date form.
-fn clearable(flag: &str, value: &str, today: Date) -> Result<Option<When>, String> {
+fn clearable(flag: &str, value: &str, today: Date) -> Result<Option<When>, Problem> {
     if value.trim().eq_ignore_ascii_case("none") {
         return Ok(None);
     }
     parse_when(value, today)
         .map(Some)
-        .ok_or_else(|| invalid(flag, value, &format!("{DATE_FORMS}, or none to clear it")))
+        .ok_or_else(|| Problem::invalid("usage.invalid_date", flag, value))
 }
 
 impl DateFlags {
-    /// Reads the flags against `today`; the error is a usage error's message.
-    pub fn read(self, today: Date) -> Result<DateChanges, String> {
+    /// Reads the flags against `today`.
+    pub fn read(self, today: Date) -> Result<DateChanges, Problem> {
         let recurrence = self.recurrence(today)?;
         let due = self
             .due
@@ -262,7 +261,7 @@ impl DateFlags {
             .duration
             .map(|text| {
                 parse_duration(&text)
-                    .ok_or_else(|| invalid("--duration", &text, "90m, 1h or 1h30m"))
+                    .ok_or_else(|| Problem::invalid("usage.invalid_duration", "--duration", &text))
             })
             .transpose()?;
         let planned = self
@@ -271,9 +270,7 @@ impl DateFlags {
             .transpose()?;
         let planned = match (planned, minutes) {
             (Some(Some(When::At(at))), minutes) => Some(Some(Planned::At { at, minutes })),
-            (_, Some(_)) => {
-                return Err("--duration needs a --planned date with a time".to_owned());
-            }
+            (_, Some(_)) => return Err(Problem::new("usage.duration_needs_time", &[])),
             (Some(Some(When::Day(day))), None) => Some(Some(Planned::Day(day))),
             (Some(None), None) => Some(None),
             (None, None) => None,
@@ -285,7 +282,7 @@ impl DateFlags {
         })
     }
 
-    fn recurrence(&self, today: Date) -> Result<Option<Value>, String> {
+    fn recurrence(&self, today: Date) -> Result<Option<Option<Recurrence>>, Problem> {
         let Some(every) = &self.every else {
             return Ok(None);
         };
@@ -295,49 +292,50 @@ impl DateFlags {
                 || self.until.is_some()
                 || self.times.is_some();
             if rule_flags {
-                return Err(
-                    "--every none stops repeating; it takes no --on, --from-completion, --until \
-                     or --times"
-                        .to_owned(),
-                );
+                return Err(Problem::new("usage.every_none_alone", &[]));
             }
-            return Ok(Some(Value::Null));
+            return Ok(Some(None));
         }
-        let (frequency, interval) = parse_every(every).ok_or_else(|| {
-            invalid(
-                "--every",
-                every,
-                "day, week, month, year, <N>d, <N>w, <N>m, <N>y, or none to stop repeating",
-            )
-        })?;
-        let end = match (&self.until, self.times) {
+        let (frequency, interval) = parse_every(every)
+            .ok_or_else(|| Problem::invalid("usage.invalid_every", "--every", every))?;
+        let end = match (&self.until, &self.times) {
             (Some(until), _) => {
-                let date =
-                    parse_day(until, today).ok_or_else(|| invalid("--until", until, DAY_FORMS))?;
-                json!({ "kind": "until", "date": date.to_string() })
+                let date = parse_day(until, today)
+                    .ok_or_else(|| Problem::invalid("usage.invalid_day", "--until", until))?;
+                RecurrenceEnd::Until {
+                    date: date.to_string(),
+                }
             }
-            (None, Some(count)) => json!({ "kind": "count", "count": count }),
-            (None, None) => json!({ "kind": "never" }),
+            (None, Some(times)) => {
+                let count = number::<u32>(times.trim())
+                    .filter(|count| *count > 0)
+                    .ok_or_else(|| Problem::invalid("usage.invalid_times", "--times", times))?;
+                RecurrenceEnd::Count { count }
+            }
+            (None, None) => RecurrenceEnd::Never,
         };
-        let mut rule = Map::new();
-        rule.insert("frequency".into(), json!(frequency));
-        rule.insert("interval".into(), json!(interval));
-        if let Some(on) = &self.on {
-            if frequency != "weekly" {
-                return Err("--on is only for a weekly --every: week or <N>w".to_owned());
+        let weekdays = match &self.on {
+            Some(_) if frequency != Frequency::Weekly => {
+                return Err(Problem::new("usage.on_needs_weekly", &[]));
             }
-            let days = parse_weekdays(on)
-                .ok_or_else(|| invalid("--on", on, "weekdays mon…sun, separated by commas"))?;
-            rule.insert("weekdays".into(), json!(days));
-        }
-        rule.insert("end".into(), end);
+            Some(on) => Some(
+                parse_weekdays(on)
+                    .ok_or_else(|| Problem::invalid("usage.invalid_on", "--on", on))?,
+            ),
+            None => None,
+        };
         let anchor = if self.from_completion {
-            "completion"
+            Anchor::Completion
         } else {
-            "schedule"
+            Anchor::Schedule
         };
-        rule.insert("anchor".into(), json!(anchor));
-        Ok(Some(Value::Object(rule)))
+        Ok(Some(Some(Recurrence {
+            frequency,
+            interval,
+            weekdays,
+            end,
+            anchor,
+        })))
     }
 }
 
@@ -370,7 +368,7 @@ impl DateChanges {
             body.insert("due".into(), value);
         }
         if let Some(recurrence) = &self.recurrence {
-            body.insert("recurrence".into(), recurrence.clone());
+            body.insert("recurrence".into(), json!(recurrence));
         }
     }
 }
@@ -402,7 +400,7 @@ mod tests {
             ("sun", day(2026, 12, 13)),
             ("mon", day(2026, 12, 14)),
             ("tue", day(2026, 12, 15)),
-            ("Friday", day(2026, 12, 11)),
+            ("Fri", day(2026, 12, 11)),
             ("+0d", day(2026, 12, 9)),
             ("+3d", day(2026, 12, 12)),
             ("+30d", day(2027, 1, 8)),
@@ -424,10 +422,7 @@ mod tests {
             parse_when("wed", TODAY),
             Some(When::Day(date(2026, 12, 16)))
         );
-        assert_eq!(
-            parse_when("wednesday 8:00", TODAY),
-            Some(at(2026, 12, 16, 8, 0))
-        );
+        assert_eq!(parse_when("wed 8:00", TODAY), Some(at(2026, 12, 16, 8, 0)));
     }
 
     #[test]
@@ -462,6 +457,9 @@ mod tests {
             "+é",
             "é",
             "fré 9:30",
+            // Only the short weekdays (PRD #133).
+            "friday",
+            "wednesday 8:00",
         ] {
             assert_eq!(parse_when(text, TODAY), None, "{text}");
         }
@@ -497,8 +495,10 @@ mod tests {
         DateFlags::default()
     }
 
-    fn rule(flags: DateFlags) -> Result<Option<Value>, String> {
-        flags.read(TODAY).map(|changes| changes.recurrence)
+    fn rule(flags: DateFlags) -> Result<Option<Value>, Problem> {
+        flags
+            .read(TODAY)
+            .map(|changes| changes.recurrence.map(|rule| json!(rule)))
     }
 
     fn every(text: &str) -> DateFlags {
@@ -543,7 +543,7 @@ mod tests {
             })))
         );
         let counted = DateFlags {
-            times: Some(5),
+            times: Some("5".into()),
             ..every("month")
         };
         assert_eq!(
@@ -568,7 +568,22 @@ mod tests {
             "é",
             "+2w",
         ] {
-            assert!(rule(every(text)).is_err(), "{text}");
+            assert_eq!(
+                rule(every(text)),
+                Err(Problem::invalid("usage.invalid_every", "--every", text)),
+                "{text}"
+            );
+        }
+        for times in ["0", "-1", "two", "1.5", ""] {
+            let counted = DateFlags {
+                times: Some(times.into()),
+                ..every("week")
+            };
+            assert_eq!(
+                rule(counted),
+                Err(Problem::invalid("usage.invalid_times", "--times", times)),
+                "{times}"
+            );
         }
         let on_monthly = DateFlags {
             on: Some("mon".into()),
@@ -576,7 +591,7 @@ mod tests {
         };
         assert_eq!(
             rule(on_monthly),
-            Err("--on is only for a weekly --every: week or <N>w".into())
+            Err(Problem::new("usage.on_needs_weekly", &[]))
         );
         let bad_days = DateFlags {
             on: Some("mon,funday".into()),
@@ -589,7 +604,7 @@ mod tests {
         };
         assert!(rule(until_with_time).is_err());
         let none_with_rule = DateFlags {
-            times: Some(3),
+            times: Some("3".into()),
             ..every("none")
         };
         assert!(rule(none_with_rule).is_err());
@@ -650,7 +665,7 @@ mod tests {
         let cleared = DateChanges {
             planned: changes.planned,
             due: Some(None),
-            recurrence: Some(Value::Null),
+            recurrence: Some(None),
         };
         cleared.write(&mut body, "UTC", None);
         assert_eq!(body["planned"]["durationMinutes"], 30);

@@ -121,5 +121,9 @@ describe('GET /api/agenda', () => {
 		for (const query of ['?from=tomorrow', '?to=2026-13-01', '?from=2027-01-02&to=2027-01-01']) {
 			expect(() => get(query), query).toThrow(expect.objectContaining({ status: 400 }));
 		}
+		// A reversed range is one a User can type (`tasks agenda --from fri --to mon`).
+		expect(() => get('?from=2027-01-02&to=2027-01-01')).toThrow(
+			expect.objectContaining({ body: expect.objectContaining({ code: 'agenda_from_after_to' }) })
+		);
 	});
 });

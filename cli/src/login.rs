@@ -1,5 +1,5 @@
-//! `tasks login`: the loopback sign-in of ADR 0006. The CLI listens on a random `127.0.0.1` port
-//! and opens the approval page with `state` and a PKCE S256 challenge. The browser comes back to
+//! `tasks login` and `tasks logout`. Login is the loopback sign-in of ADR 0006: the CLI listens on a random `127.0.0.1`
+//! port and opens the approval page with `state` and a PKCE S256 challenge. The browser comes back to
 //! `/callback` with a single-use code, which the CLI exchanges, with its verifier, for an Access
 //! Token.
 
@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::api::Method;
+use crate::api::{self, Method};
 use crate::app::App;
 use crate::config::{self, Config};
 use crate::error::Error;
@@ -25,6 +26,12 @@ const WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// The server's limit on an Access Token's name.
 const MAX_NAME_LENGTH: usize = 100;
+
+/// `POST /api/cli/token`.
+#[derive(Deserialize)]
+struct TokenAnswer {
+    token: String,
+}
 
 pub struct Options {
     pub url: String,
@@ -62,16 +69,12 @@ pub fn login(app: &mut App, options: Options) -> Result<(), Error> {
     let client = app.client(&url, None);
     let body = json!({ "code": code, "code_verifier": verifier });
     let answer = app.call(&client, Method::Post, "/api/cli/token", Some(&body))?;
-    let token = answer
-        .as_ref()
-        .and_then(|body| body.get("token"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::UnexpectedAnswer { url: url.clone() })?;
+    let TokenAnswer { token } = api::parse(&url, answer.as_ref())?;
     config::save(
         &dir,
         &Config {
             url: url.clone(),
-            token: token.to_owned(),
+            token,
         },
     )?;
 
@@ -93,16 +96,32 @@ pub fn login(app: &mut App, options: Options) -> Result<(), Error> {
         }
     }
 
-    if app.json {
-        app.print_json(&json!({ "url": url, "name": name }))?;
-    } else {
-        writeln!(
-            app.out,
-            "{}",
+    app.print(&json!({ "url": url, "name": name }), |app| {
+        format!(
+            "{}\n",
             app.t("login.done", &[("url", &url), ("name", &name)])
-        )?;
-    }
-    Ok(())
+        )
+    })
+}
+
+/// `tasks logout`: revokes the Access Token on the server, then forgets it. A token the server
+/// no longer accepts is forgotten all the same; one it couldn't be asked about is kept, so it
+/// isn't left working with no way to sign out but Settings.
+pub fn logout(app: &mut App) -> Result<(), Error> {
+    let dir = app.config_dir()?;
+    let Some(config) = config::load(&dir)? else {
+        return app.print(&json!({ "signedOut": false }), |app| {
+            format!("{}\n", app.t("logout.not_signed_in", &[]))
+        });
+    };
+
+    revoke(app, &config.url, &config.token)?;
+    config::remove(&dir)?;
+
+    let json = json!({ "signedOut": true, "url": config.url });
+    app.print(&json, |app| {
+        format!("{}\n", app.t("logout.done", &[("url", &config.url)]))
+    })
 }
 
 /// The instance's base URL as the config keeps it: http(s), no query, no trailing slash.
