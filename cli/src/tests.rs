@@ -16,6 +16,7 @@ struct Received {
     method: String,
     path: String,
     headers: Vec<(String, String)>,
+    body: Option<Value>,
 }
 
 impl Received {
@@ -62,10 +63,8 @@ fn fake_server(answers: Vec<Canned>) -> (String, mpsc::Receiver<Received>) {
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case("content-length"))
                 .map_or(0, |(_, v)| v.parse().unwrap());
-            reader
-                .take(length as u64)
-                .read_to_end(&mut Vec::new())
-                .unwrap();
+            let mut sent = Vec::new();
+            reader.take(length as u64).read_to_end(&mut sent).unwrap();
 
             let mut answer = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",
@@ -82,6 +81,7 @@ fn fake_server(answers: Vec<Canned>) -> (String, mpsc::Receiver<Received>) {
                     method,
                     path,
                     headers: received,
+                    body: serde_json::from_slice(&sent).ok(),
                 })
                 .unwrap();
         }
@@ -96,10 +96,15 @@ struct Outcome {
 }
 
 fn tasks(env: Env, args: &[&str]) -> Outcome {
+    tasks_with_input(env, args, "")
+}
+
+fn tasks_with_input(env: Env, args: &[&str], input: &str) -> Outcome {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = crate::run(
         std::iter::once("tasks").chain(args.iter().copied()),
         env,
+        &mut input.as_bytes(),
         &mut out,
         &mut err,
         false,
@@ -345,7 +350,7 @@ fn usage_errors_exit_2_and_help_exits_0() {
     let help = tasks(env, &["--help"]);
     assert_eq!(help.code, 0);
     assert!(help.out.contains("login"));
-    assert!(help.out.lines().count() < 20, "short help:\n{}", help.out);
+    assert!(help.out.lines().count() < 30, "short help:\n{}", help.out);
 }
 
 #[test]
@@ -586,5 +591,504 @@ fn priority_and_agenda_print_the_server_s_answer() {
             "/api/agenda?timeZone=UTC",
             "/api/agenda?timeZone=UTC"
         ]
+    );
+}
+
+fn answer(language: &'static str, status: u16, body: Value) -> Canned {
+    (
+        status,
+        vec![CURRENT, ("content-language", language)],
+        body.to_string(),
+    )
+}
+
+fn ok(body: Value) -> Canned {
+    answer("en", 200, body)
+}
+
+/// A Task as `GET /api/tasks/[ref]` answers it, with its id `<short_id>-0000`.
+fn one_task(short_id: &str, title: &str, extra: Value) -> Value {
+    let mut task = json!({
+        "id": format!("{short_id}-0000"), "shortId": short_id, "title": title,
+        "description": "", "listId": "3f9a0000-1111", "parentId": null, "planned": null,
+        "due": null, "priority": null, "completedAt": null, "recurrence": null,
+        "parentTitle": null, "subtasks": []
+    });
+    task.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    json!({ "task": task })
+}
+
+/// The Task of [`one_task`] as a `TaskChanges` answer has it: no short id.
+fn changed(short_id: &str, title: &str, extra: Value) -> Value {
+    let mut task = one_task(short_id, title, extra)["task"].clone();
+    let fields = task.as_object_mut().unwrap();
+    for field in ["shortId", "parentTitle", "subtasks"] {
+        fields.remove(field);
+    }
+    task
+}
+
+fn completed() -> Value {
+    json!({ "completedAt": "2026-12-09T09:00:00Z" })
+}
+
+fn weekly() -> Value {
+    json!({ "due": { "kind": "date", "date": "2026-12-09" },
+            "recurrence": { "frequency": "weekly", "interval": 1, "weekdays": [3],
+                            "end": { "kind": "never" }, "anchor": "schedule" } })
+}
+
+fn not_found() -> Canned {
+    answer(
+        "en",
+        404,
+        json!({ "message": "Task not found", "code": "task_not_found" }),
+    )
+}
+
+fn requests_of(requests: mpsc::Receiver<Received>) -> Vec<Received> {
+    requests.try_iter().collect()
+}
+
+fn calls(requests: &[Received]) -> Vec<String> {
+    requests
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.path))
+        .collect()
+}
+
+#[test]
+fn done_handles_each_task_on_its_own() {
+    let (url, requests) = fake_server(vec![
+        ok(one_task("aaaa", "Milk", json!({}))),
+        ok(
+            json!({ "upserted": [changed("aaaa", "Milk", completed())], "deleted": [],
+                   "undo": "u1" }),
+        ),
+        not_found(),
+        ok(one_task("bbbb", "Bread", json!({}))),
+        ok(
+            json!({ "upserted": [changed("bbbb", "Bread", completed())], "deleted": [],
+                   "undo": "u2" }),
+        ),
+    ]);
+    let (_dir, env) = machine_in_berlin("en_US.UTF-8", &url);
+
+    let result = tasks(env, &["done", "aaaa", "zzzz", "bbbb"]);
+
+    assert_eq!(result.code, 1);
+    assert_eq!(result.out, "aaaa  [x] Milk\nbbbb  [x] Bread\n");
+    assert_eq!(
+        result.err,
+        "zzzz: No Task is called “zzzz”.\n1 of 3 failed.\n"
+    );
+    let requests = requests_of(requests);
+    assert_eq!(
+        calls(&requests),
+        [
+            "GET /api/tasks/aaaa?timeZone=Europe%2FBerlin",
+            "POST /api/tasks/aaaa-0000/complete",
+            "GET /api/tasks/zzzz?timeZone=Europe%2FBerlin",
+            "GET /api/tasks/bbbb?timeZone=Europe%2FBerlin",
+            "POST /api/tasks/bbbb-0000/complete",
+        ]
+    );
+    assert_eq!(
+        requests[1].body,
+        Some(json!({ "timeZone": "Europe/Berlin" }))
+    );
+}
+
+#[test]
+fn done_json_has_an_entry_per_task() {
+    let done = json!({ "upserted": [changed("aaaa", "Milk", completed())], "deleted": [],
+                       "undo": "u1" });
+    let (url, _requests) = fake_server(vec![
+        ok(one_task("aaaa", "Milk", json!({}))),
+        ok(done.clone()),
+        not_found(),
+    ]);
+    let (_dir, env) = machine("de_DE.UTF-8", Some(&url));
+
+    let result = tasks(env, &["done", "aaaa", "zzzz", "--json"]);
+
+    assert_eq!(result.code, 1);
+    let printed: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(printed[0], done);
+    assert_eq!(printed[1]["error"]["code"], "task_not_found");
+    assert_eq!(printed[1]["error"]["ref"], "zzzz");
+    // stderr holds one error, as with any command.
+    let error: Value = serde_json::from_str(&result.err).unwrap();
+    assert_eq!(error["error"]["code"], "some_failed");
+}
+
+#[test]
+fn edit_of_a_recurring_task_needs_this_or_future() {
+    let (url, requests) = fake_server(vec![answer(
+        "de",
+        200,
+        one_task("3f9a", "Standup", weekly()),
+    )]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["edit", "3f9a", "--title", "Daily"]);
+
+    assert_eq!(result.code, 1);
+    assert_eq!(result.out, "");
+    assert_eq!(
+        result.err,
+        "„Standup“ wiederholt sich. Gib an, welche Termine sich ändern:\n  \
+         --this    nur dieser Termin\n  \
+         --future  dieser und alle folgenden Termine\n"
+    );
+    // Nothing was changed.
+    assert_eq!(calls(&requests_of(requests)).len(), 1);
+}
+
+#[test]
+fn edit_sends_the_chosen_scope() {
+    let (url, requests) = fake_server(vec![
+        ok(one_task("3f9a", "Standup", weekly())),
+        ok(json!({ "upserted": [changed("3f9a", "Daily", weekly())], "deleted": [] })),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(
+        env,
+        &[
+            "edit",
+            "3f9a",
+            "--title",
+            "Daily",
+            "--priority",
+            "none",
+            "--this",
+        ],
+    );
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "3f9a  [ ] Daily  due Today  ↻\n");
+    let requests = requests_of(requests);
+    assert_eq!(requests[1].method, "PATCH");
+    assert_eq!(requests[1].path, "/api/tasks/3f9a-0000");
+    assert_eq!(
+        requests[1].body,
+        Some(json!({ "title": "Daily", "priority": null, "applyTo": "occurrence" }))
+    );
+}
+
+#[test]
+fn rm_of_a_one_off_task_sends_what_the_app_sends() {
+    let (url, requests) = fake_server(vec![
+        ok(one_task("3f9a", "Milk", json!({}))),
+        ok(json!({ "upserted": [], "deleted": ["3f9a-0000"], "undo": "u1" })),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["rm", "3f9a"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "3f9a  [ ] Milk  (deleted)\n");
+    let requests = requests_of(requests);
+    assert_eq!(requests[1].method, "DELETE");
+    assert_eq!(
+        requests[1].path,
+        "/api/tasks/3f9a-0000?applyTo=future&timeZone=UTC"
+    );
+}
+
+#[test]
+fn add_goes_to_the_first_list_with_a_description_from_stdin() {
+    let (url, requests) = fake_server(vec![
+        ok(serde_json::from_str(&lists_body()).unwrap()),
+        answer(
+            "en",
+            201,
+            json!({ "upserted": [changed("77ab", "Buy milk", json!({}))], "deleted": [] }),
+        ),
+        ok(one_task("77ab", "Buy milk", json!({}))),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks_with_input(
+        env,
+        &["add", "Buy milk", "--description", "-"],
+        "Oat, not cow.\nTwo of them.\n",
+    );
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "77ab  [ ] Buy milk\n");
+    let requests = requests_of(requests);
+    assert_eq!(
+        calls(&requests),
+        [
+            "GET /api/lists?timeZone=UTC",
+            "POST /api/tasks",
+            "GET /api/tasks/77ab-0000?timeZone=UTC",
+        ]
+    );
+    assert_eq!(
+        requests[1].body,
+        Some(json!({
+            "listId": "3f9a0000-1111", "title": "Buy milk", "applyTo": "future",
+            "description": "Oat, not cow.\nTwo of them."
+        }))
+    );
+}
+
+#[test]
+fn add_a_subtask_of_a_recurring_task_needs_this_or_future() {
+    let (url, requests) = fake_server(vec![
+        ok(one_task("3f9a", "Standup", weekly())),
+        ok(one_task("3f9a", "Standup", weekly())),
+        answer(
+            "en",
+            201,
+            json!({ "upserted": [changed("77ab", "Notes",
+                    json!({ "parentId": "3f9a-0000" }))], "deleted": [] }),
+        ),
+        ok(one_task(
+            "77ab",
+            "Notes",
+            json!({ "parentId": "3f9a-0000" }),
+        )),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let refused = tasks(env.clone(), &["add", "Notes", "--parent", "3f9a"]);
+    assert_eq!(refused.code, 1);
+    assert!(
+        refused.err.starts_with("“Standup” repeats."),
+        "{}",
+        refused.err
+    );
+
+    let result = tasks(env, &["add", "Notes", "--parent", "3f9a", "--future"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "77ab  [ ] Standup › Notes\n");
+    let requests = requests_of(requests);
+    assert_eq!(
+        requests[2].body,
+        Some(json!({
+            "listId": "3f9a0000-1111", "title": "Notes", "parentId": "3f9a-0000",
+            "applyTo": "future"
+        }))
+    );
+}
+
+#[test]
+fn mv_needs_exactly_one_destination() {
+    let (_dir, env) = machine("en_US.UTF-8", None);
+    for args in [
+        vec!["mv", "3f9a"],
+        vec!["mv", "3f9a", "--top", "-l", "Work"],
+        vec!["mv", "3f9a", "--parent", "b21c", "--top"],
+    ] {
+        let result = tasks(env.clone(), &args);
+        assert_eq!(result.code, 2, "{args:?}");
+    }
+}
+
+#[test]
+fn other_usage_errors_of_the_writes() {
+    let (_dir, env) = machine("en_US.UTF-8", None);
+    for args in [
+        // Nothing to change.
+        vec!["edit", "3f9a"],
+        vec!["edit", "3f9a", "--title", "x", "--this", "--future"],
+        vec!["edit", "3f9a", "--priority", "urgent"],
+        vec!["add", "Milk", "-l", "Groceries", "--parent", "3f9a"],
+        vec!["done"],
+        vec!["rm"],
+        vec!["lists", "rename", "Work"],
+    ] {
+        let result = tasks(env.clone(), &args);
+        assert_eq!(result.code, 2, "{args:?}");
+    }
+}
+
+#[test]
+fn mv_to_another_list_resolves_it_first() {
+    let (url, requests) = fake_server(vec![
+        ok(one_task("3f9a", "Milk", json!({}))),
+        ok(json!({ "list": { "id": "b21c0000-2222", "name": "Arbeit" }, "tasks": [] })),
+        ok(json!({ "upserted": [changed("3f9a", "Milk",
+                   json!({ "listId": "b21c0000-2222" }))], "deleted": [], "undo": "u1" })),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["mv", "3f9a", "-l", "Arbeit"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "3f9a  [ ] Milk\n");
+    let requests = requests_of(requests);
+    assert_eq!(requests[1].path, "/api/lists/Arbeit/tasks?timeZone=UTC");
+    assert_eq!(requests[2].path, "/api/tasks/3f9a-0000/move");
+    assert_eq!(
+        requests[2].body,
+        Some(json!({ "listId": "b21c0000-2222", "parentId": null }))
+    );
+}
+
+fn resolved_list() -> Canned {
+    ok(json!({ "list": { "id": "3f9a0000-1111", "name": "Einkäufe" }, "tasks": [] }))
+}
+
+#[test]
+fn lists_rm_refuses_a_list_with_tasks_without_force() {
+    let lists = || ok(serde_json::from_str(&lists_body()).unwrap());
+    let (url, requests) = fake_server(vec![
+        resolved_list(),
+        lists(),
+        resolved_list(),
+        lists(),
+        (
+            204,
+            vec![CURRENT, ("content-language", "en")],
+            String::new(),
+        ),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let refused = tasks(env.clone(), &["lists", "rm", "einkäufe"]);
+    assert_eq!(refused.code, 1);
+    assert_eq!(
+        refused.err,
+        "“Einkäufe” still has Tasks (5, Completed and Subtasks included), which would be \
+         deleted with it. Add --force to delete it anyway.\n"
+    );
+
+    let forced = tasks(env, &["lists", "rm", "einkäufe", "--force"]);
+    assert_eq!(forced.code, 0, "{}", forced.err);
+    assert_eq!(
+        forced.out,
+        "Deleted the List “Einkäufe” with its Tasks (5).\n"
+    );
+    let requests = requests_of(requests);
+    assert_eq!(
+        calls(&requests),
+        [
+            "GET /api/lists/eink%C3%A4ufe/tasks?timeZone=UTC",
+            "GET /api/lists?timeZone=UTC",
+            "GET /api/lists/eink%C3%A4ufe/tasks?timeZone=UTC",
+            "GET /api/lists?timeZone=UTC",
+            "DELETE /api/lists/3f9a0000-1111",
+        ]
+    );
+}
+
+#[test]
+fn lists_add_and_rename_say_what_they_did() {
+    let (url, requests) = fake_server(vec![
+        answer(
+            "de",
+            201,
+            json!({ "list": { "id": "3f9a0000-1111", "name": "Einkäufe" } }),
+        ),
+        answer("de", 200, serde_json::from_str(&lists_body()).unwrap()),
+        answer(
+            "de",
+            200,
+            json!({ "list": { "id": "3f9a0000-1111", "name": "Laden" } }),
+        ),
+    ]);
+    let (_dir, env) = machine("de_DE.UTF-8", Some(&url));
+
+    let added = tasks(env.clone(), &["lists", "add", "Einkäufe"]);
+    assert_eq!(added.out, "Liste „Einkäufe“ angelegt (3f9a).\n");
+    let renamed = tasks(env, &["lists", "rename", "3f9a", "Laden"]);
+    assert_eq!(renamed.out, "Liste in „Laden“ umbenannt.\n");
+
+    let requests = requests_of(requests);
+    assert_eq!(requests[0].body, Some(json!({ "name": "Einkäufe" })));
+    assert_eq!(
+        (requests[2].method.as_str(), requests[2].path.as_str()),
+        ("PATCH", "/api/lists/3f9a")
+    );
+    assert_eq!(requests[2].body, Some(json!({ "name": "Laden" })));
+}
+
+#[test]
+fn done_of_a_recurring_task_labels_the_next_occurrence() {
+    let next = || {
+        let due = json!({ "due": { "kind": "date", "date": "2026-12-16" } });
+        let mut task = weekly();
+        task.as_object_mut()
+            .unwrap()
+            .extend(due.as_object().unwrap().clone());
+        task
+    };
+    let (url, requests) = fake_server(vec![
+        ok(one_task("3f9a", "Standup", weekly())),
+        ok(json!({ "upserted": [
+            changed("3f9a", "Standup", {
+                let mut done = weekly();
+                done["completedAt"] = json!("2026-12-09T09:00:00Z");
+                done
+            }),
+            changed("77ab", "Standup", next())
+        ], "deleted": [], "undo": "u1" })),
+        ok(one_task("77ab", "Standup", next())),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["done", "3f9a"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "3f9a  [x] Standup  due Today  ↻\n\
+         77ab  [ ] Standup  due Wed 16 Dec  ↻  (next Occurrence)\n"
+    );
+    assert_eq!(
+        calls(&requests_of(requests))[2],
+        "GET /api/tasks/77ab-0000?timeZone=UTC"
+    );
+}
+
+#[test]
+fn one_task_that_fails_reads_like_any_error() {
+    let (url, _requests) = fake_server(vec![not_found()]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["rm", "zzzz"]);
+
+    assert_eq!(result.code, 1);
+    assert_eq!(result.err, "No Task is called “zzzz”.\n");
+}
+
+#[test]
+fn mv_top_puts_a_subtask_right_after_its_parent_as_the_app_does() {
+    let (url, requests) = fake_server(vec![
+        ok(one_task("b21c", "Cake", json!({ "parentId": "3f9a-0000" }))),
+        ok(one_task("3f9a", "Party", json!({}))),
+        ok(
+            json!({ "upserted": [changed("b21c", "Cake", json!({}))], "deleted": [],
+                   "undo": null }),
+        ),
+        ok(one_task("3f9a", "Party", json!({}))),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let moved = tasks(env.clone(), &["mv", "b21c", "--top"]);
+    assert_eq!(moved.code, 0, "{}", moved.err);
+    assert_eq!(moved.out, "b21c  [ ] Cake\n");
+
+    // A top-level Task has no parent to leave: nothing is sent.
+    let refused = tasks(env, &["mv", "3f9a", "--top"]);
+    assert_eq!(refused.code, 1);
+    assert_eq!(
+        refused.err,
+        "“Party” isn’t a Subtask, so --top has no parent to take it out of.\n"
+    );
+
+    let requests = requests_of(requests);
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[2].path, "/api/tasks/b21c-0000/move");
+    assert_eq!(
+        requests[2].body,
+        Some(json!({ "listId": "3f9a0000-1111", "parentId": null, "after": "3f9a-0000" }))
     );
 }

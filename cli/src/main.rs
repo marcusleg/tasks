@@ -12,15 +12,17 @@ mod error;
 mod i18n;
 mod login;
 mod reads;
+mod writes;
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::app::App;
 use crate::env::Env;
+use crate::writes::{ApplyTo, Destination, NewTask, Priority, TaskEdit};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -53,8 +55,11 @@ enum Command {
     },
     /// Sign out and revoke this CLI's Access Token
     Logout,
-    /// Show your Lists: short id, name, open Tasks
-    Lists,
+    /// Show your Lists: short id, name, open Tasks; or add, rename or delete one
+    Lists {
+        #[command(subcommand)]
+        command: Option<ListsCommand>,
+    },
     /// Show the open Tasks of all Lists, or of the given ones; or one Task in full
     #[command(after_help = "\
 A List is its name or short id; a Task is its short id (any unique prefix of 4+ characters).
@@ -71,12 +76,161 @@ Hidden Lists are shown like any other. One argument that is no List is looked up
     Priority,
     /// Show what is overdue, planned or due from today to 7 days ahead, by day
     Agenda,
+    /// Add a Task (to your first List unless -l), or a Subtask with --parent
+    #[command(after_help = "\
+A Subtask of a repeating Task needs --this or --future.")]
+    Add {
+        /// The new Task's Title
+        title: String,
+        /// The List to add to: its name or short id
+        #[arg(
+            short = 'l',
+            long = "list",
+            value_name = "LIST",
+            conflicts_with = "parent"
+        )]
+        list: Option<String>,
+        /// Add a Subtask to this Task, at the bottom of its Subtasks
+        #[arg(long, value_name = "TASK")]
+        parent: Option<String>,
+        /// The description; - reads it from stdin
+        #[arg(long, value_name = "TEXT|-")]
+        description: Option<String>,
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+    /// Change a Task's Title, description or Priority
+    #[command(after_help = "\
+A repeating Task, or a Subtask of one, needs --this or --future.")]
+    Edit {
+        /// The Task: its short id
+        task: String,
+        #[command(flatten)]
+        fields: EditFields,
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+    /// Complete Tasks with their Subtasks; a repeating one gets its next Occurrence
+    Done {
+        /// The Tasks: their short ids
+        #[arg(required = true, value_name = "TASK")]
+        tasks: Vec<String>,
+    },
+    /// Reopen Completed Tasks by the app's Reopen rules, which are not an Undo
+    Reopen {
+        /// The Tasks: their short ids
+        #[arg(required = true, value_name = "TASK")]
+        tasks: Vec<String>,
+    },
+    /// Delete Tasks with their Subtasks
+    #[command(after_help = "\
+A repeating Task, or a Subtask of one, needs --this (a Task: skip to the next Occurrence) or
+--future (a Task: stop repeating).")]
+    Rm {
+        /// The Tasks: their short ids
+        #[arg(required = true, value_name = "TASK")]
+        tasks: Vec<String>,
+        #[command(flatten)]
+        scope: ScopeArgs,
+    },
+    /// Move a Task to another List, under a parent, or out of its parent
+    Mv {
+        /// The Task: its short id
+        task: String,
+        #[command(flatten)]
+        to: MoveTarget,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ListsCommand {
+    /// Add a List at the end
+    Add {
+        /// The new List's name
+        name: String,
+    },
+    /// Rename a List
+    Rename {
+        /// The List: its name or short id
+        list: String,
+        /// The new name
+        name: String,
+    },
+    /// Delete a List and its Tasks; one that has Tasks only with --force
+    Rm {
+        /// The List: its name or short id
+        list: String,
+        /// Delete it even if it has Tasks
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+/// Which Occurrences of a repeating Task a change reaches.
+#[derive(Debug, Args)]
+#[group(multiple = false)]
+struct ScopeArgs {
+    /// Of a repeating Task: this Occurrence only
+    #[arg(long)]
+    this: bool,
+    /// Of a repeating Task: this and all future Occurrences
+    #[arg(long)]
+    future: bool,
+}
+
+impl ScopeArgs {
+    fn apply_to(&self) -> Option<ApplyTo> {
+        match (self.this, self.future) {
+            (true, _) => Some(ApplyTo::Occurrence),
+            (_, true) => Some(ApplyTo::Future),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = true)]
+struct EditFields {
+    /// The new Title
+    #[arg(long)]
+    title: Option<String>,
+    /// The new description; - reads it from stdin
+    #[arg(long, value_name = "TEXT|-")]
+    description: Option<String>,
+    /// The new Priority
+    #[arg(long, value_enum)]
+    priority: Option<Priority>,
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+struct MoveTarget {
+    /// To the top of this List: its name or short id
+    #[arg(short = 'l', long = "list", value_name = "LIST")]
+    list: Option<String>,
+    /// Under this Task, as its last Subtask
+    #[arg(long, value_name = "TASK")]
+    parent: Option<String>,
+    /// Out of its parent, to right after it
+    #[arg(long)]
+    top: bool,
+}
+
+impl From<MoveTarget> for Destination {
+    fn from(to: MoveTarget) -> Self {
+        match (to.list, to.parent) {
+            (Some(list), _) => Destination::List(list),
+            (_, Some(parent)) => Destination::Parent(parent),
+            _ => Destination::Top,
+        }
+    }
 }
 
 /// Runs the CLI with `args` (the program name first) and returns its exit code.
 fn run(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
     env: Env,
+    input: &mut dyn Read,
     out: &mut dyn Write,
     err: &mut dyn Write,
     stdout_is_terminal: bool,
@@ -95,7 +249,7 @@ fn run(
         }
     };
 
-    let mut app = App::new(env, out, err, stdout_is_terminal, cli.json);
+    let mut app = App::new(env, input, out, err, stdout_is_terminal, cli.json);
     let result = match cli.command {
         Command::Login {
             url,
@@ -110,10 +264,51 @@ fn run(
             },
         ),
         Command::Logout => commands::logout(&mut app),
-        Command::Lists => commands::lists(&mut app),
+        Command::Lists { command: None } => commands::lists(&mut app),
+        Command::Lists {
+            command: Some(command),
+        } => match command {
+            ListsCommand::Add { name } => writes::lists_add(&mut app, &name),
+            ListsCommand::Rename { list, name } => writes::lists_rename(&mut app, &list, &name),
+            ListsCommand::Rm { list, force } => writes::lists_rm(&mut app, &list, force),
+        },
         Command::Show { refs, completed } => reads::show(&mut app, &refs, completed),
         Command::Priority => reads::priority(&mut app),
         Command::Agenda => reads::agenda(&mut app),
+        Command::Add {
+            title,
+            list,
+            parent,
+            description,
+            scope,
+        } => writes::add(
+            &mut app,
+            NewTask {
+                title,
+                list,
+                parent,
+                description,
+                scope: scope.apply_to(),
+            },
+        ),
+        Command::Edit {
+            task,
+            fields,
+            scope,
+        } => writes::edit(
+            &mut app,
+            &task,
+            TaskEdit {
+                title: fields.title,
+                description: fields.description,
+                priority: fields.priority,
+                scope: scope.apply_to(),
+            },
+        ),
+        Command::Done { tasks } => writes::done(&mut app, &tasks),
+        Command::Reopen { tasks } => writes::reopen(&mut app, &tasks),
+        Command::Rm { tasks, scope } => writes::rm(&mut app, &tasks, scope.apply_to()),
+        Command::Mv { task, to } => writes::mv(&mut app, &task, to.into()),
     };
     match result {
         Ok(()) => 0,
@@ -130,6 +325,7 @@ fn main() -> ExitCode {
     let code = run(
         std::env::args_os(),
         Env::from_process(),
+        &mut std::io::stdin().lock(),
         &mut stdout.lock(),
         &mut std::io::stderr(),
         is_terminal,

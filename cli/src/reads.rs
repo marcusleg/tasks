@@ -16,7 +16,15 @@ use crate::error::Error;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
+    #[serde(default)]
+    pub id: String,
+    /// Missing from write answers (`TaskChanges`); the CLI fills it in before printing them.
+    #[serde(default)]
     pub short_id: String,
+    #[serde(default)]
+    pub list_id: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -49,8 +57,8 @@ pub struct ListHeading {
 
 /// `GET /api/tasks/[ref]`.
 #[derive(Debug, Deserialize)]
-struct OneTask {
-    task: Task,
+pub struct OneTask {
+    pub task: Task,
 }
 
 /// `GET /api/priority`.
@@ -89,7 +97,7 @@ struct ListId {
 }
 
 /// Percent-encodes a path segment or query value: everything but `A-Z a-z 0-9 - . _ ~`.
-fn encode(text: &str) -> String {
+pub fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -101,13 +109,13 @@ fn encode(text: &str) -> String {
 }
 
 /// What the commands share: the signed-in client and the machine's zone.
-struct Reader {
-    client: Client,
-    zone: String,
+pub struct Reader {
+    pub client: Client,
+    pub zone: String,
 }
 
 impl Reader {
-    fn new(app: &App) -> Result<Self, Error> {
+    pub fn new(app: &App) -> Result<Self, Error> {
         let config = app.signed_in()?;
         Ok(Reader {
             client: app.client(&config.url, Some(&config.token)),
@@ -116,7 +124,7 @@ impl Reader {
     }
 
     /// GETs `path` (with `?timeZone=` added): the JSON as it came, and as `T`.
-    fn get<T: DeserializeOwned>(&self, app: &mut App, path: &str) -> Result<(Value, T), Error> {
+    pub fn get<T: DeserializeOwned>(&self, app: &mut App, path: &str) -> Result<(Value, T), Error> {
         let separator = if path.contains('?') { '&' } else { '?' };
         let path = format!("{path}{separator}timeZone={}", encode(&self.zone));
         let unexpected = || Error::UnexpectedAnswer {
@@ -140,7 +148,7 @@ impl Reader {
     }
 }
 
-fn is_not_found(error: &Error) -> bool {
+pub fn is_not_found(error: &Error) -> bool {
     matches!(error, Error::Api { status: 404, .. })
 }
 
@@ -223,18 +231,18 @@ pub fn agenda(app: &mut App) -> Result<(), Error> {
 }
 
 const BOLD: &str = "\x1b[1m";
-const DIM: &str = "\x1b[2m";
+pub const DIM: &str = "\x1b[2m";
 const RED: &str = "\x1b[31m";
 const RESET: &str = "\x1b[0m";
 
 /// How lines are written: colour only on a terminal, short ids padded to one width.
-struct Style {
+pub struct Style {
     color: bool,
     id_width: usize,
 }
 
 impl Style {
-    fn for_tasks<'a>(tasks: impl IntoIterator<Item = &'a Task>, color: bool) -> Style {
+    pub fn for_tasks<'a>(tasks: impl IntoIterator<Item = &'a Task>, color: bool) -> Style {
         fn widest(tasks: &[Task]) -> usize {
             tasks
                 .iter()
@@ -250,7 +258,7 @@ impl Style {
         Style { color, id_width }
     }
 
-    fn paint(&self, code: &str, text: &str) -> String {
+    pub fn paint(&self, code: &str, text: &str) -> String {
         if self.color {
             format!("{code}{text}{RESET}")
         } else {
@@ -270,7 +278,7 @@ impl Style {
 
 /// One Task's line: `3f9a  [ ] Title  !high  Today 10:00 (1h)  due Fri 11 Dec  ↻`. A Subtask
 /// (`depth` 1) is indented; `with_parent` writes a Subtask's Title after its parent's.
-fn task_line(
+pub fn task_line(
     task: &Task,
     depth: usize,
     with_parent: bool,

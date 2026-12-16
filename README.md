@@ -264,10 +264,13 @@ An Access Token never expires on its own. To cut off a CLI you no longer have, s
 tasks lists                      # your Lists: short id, name, open Tasks
 tasks show Groceries             # a List's open Tasks, by name or short id
 tasks add "Buy milk" -l Groceries
+tasks done 3f9a b21c             # complete Tasks, each on its own
 tasks agenda                     # your dated Tasks by day, Overdue first
 ```
 
 Lists and Tasks are named by their short id (as `tasks lists` and `tasks show` print it) or any longer prefix of their id; Lists also by name. `tasks --help` and `tasks <command> --help` list the rest.
+
+Wherever the app would ask which Occurrences of a repeating Task a change applies to, the CLI needs `--this` (this Occurrence only) or `--future` (this and all future ones) instead. Every change prints the Tasks it changed, including those it changed along the way, such as the next Occurrence.
 
 Output is in your chosen Language, otherwise the one of your locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), with colour only on a terminal.
 
