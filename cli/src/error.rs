@@ -53,6 +53,13 @@ pub enum Error {
         failed: usize,
         total: usize,
     },
+    /// `tasks undo` of an id that isn't the User's latest undoable action (`undo_unavailable`): a
+    /// later one replaced it, or it was used. With the answer's status.
+    NothingToUndo {
+        status: u16,
+    },
+    /// `tasks undo` refused as the state has moved on since (409), with the server's `code`.
+    UndoConflict(Option<String>),
     /// `--description -`: stdin couldn't be read.
     Input(String),
     /// `--name` the server wouldn't take.
@@ -99,6 +106,8 @@ impl Error {
             Error::ScopeRequired { .. } => "scope_required",
             Error::ListNotEmpty { .. } => "list_not_empty",
             Error::SomeFailed { .. } => "some_failed",
+            Error::NothingToUndo { .. } => "undo_unavailable",
+            Error::UndoConflict(code) => code.as_deref().unwrap_or("undo_state_changed"),
             Error::Input(_) => "input",
             Error::LoginCancelled => "login_cancelled",
             Error::InvalidName { .. } => "invalid_name",
@@ -202,6 +211,8 @@ impl Error {
                     ("total", &total.to_string()),
                 ],
             ),
+            Error::NothingToUndo { .. } => t("error.nothing_to_undo", &[]),
+            Error::UndoConflict(_) => t("error.undo_conflict", &[]),
             Error::Input(detail) => t("error.input", &[("detail", detail)]),
             Error::LoginCancelled => t("error.login_cancelled", &[]),
             Error::InvalidName { max } => t("error.invalid_name", &[("max", &max.to_string())]),
@@ -217,6 +228,8 @@ impl Error {
     pub fn to_json(&self) -> Value {
         let status = match self {
             Error::Api { status, .. } => Some(*status),
+            Error::NothingToUndo { status } => Some(*status),
+            Error::UndoConflict(_) => Some(409),
             _ => None,
         };
         let mut json = json!({
@@ -314,6 +327,36 @@ mod tests {
             api(Some("list_not_found"), None).to_json()["error"]["code"],
             "list_not_found"
         );
+    }
+
+    #[test]
+    fn undo_refusals_say_why_in_both_languages() {
+        assert_eq!(
+            Error::NothingToUndo { status: 404 }.message(Language::En),
+            "Nothing to undo: a later action replaced it, or it was used"
+        );
+        assert_eq!(
+            Error::NothingToUndo { status: 404 }.message(Language::De),
+            "Nichts rückgängig zu machen: eine spätere Aktion hat es ersetzt, oder es wurde schon \
+             verwendet"
+        );
+        let conflict = Error::UndoConflict(Some("undo_list_gone".into()));
+        assert_eq!(conflict.message(Language::En), "Can’t undo: changed since");
+        assert_eq!(
+            conflict.message(Language::De),
+            "Rückgängig nicht möglich: seitdem geändert"
+        );
+        assert_eq!(
+            Error::NothingToUndo { status: 404 }.to_json(),
+            json!({ "error": {
+                "code": "undo_unavailable",
+                "message": "Nothing to undo: a later action replaced it, or it was used",
+                "status": 404
+            }})
+        );
+        assert_eq!(conflict.code(), "undo_list_gone");
+        assert_eq!(Error::UndoConflict(None).code(), "undo_state_changed");
+        assert_eq!(conflict.to_json()["error"]["status"], 409);
     }
 
     #[test]

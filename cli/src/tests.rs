@@ -679,6 +679,7 @@ fn done_handles_each_task_on_its_own() {
     let result = tasks(env, &["done", "aaaa", "zzzz", "bbbb"]);
 
     assert_eq!(result.code, 1);
+    // Several Tasks: no undo hint, though each answer has an id.
     assert_eq!(result.out, "aaaa  [x] Milk\nbbbb  [x] Bread\n");
     assert_eq!(
         result.err,
@@ -790,7 +791,10 @@ fn rm_of_a_one_off_task_sends_what_the_app_sends() {
     let result = tasks(env, &["rm", "3f9a"]);
 
     assert_eq!(result.code, 0, "{}", result.err);
-    assert_eq!(result.out, "3f9a  [ ] Milk  (deleted)\n");
+    assert_eq!(
+        result.out,
+        "3f9a  [ ] Milk  (deleted)\nundo: tasks undo u1\n"
+    );
     let requests = requests_of(requests);
     assert_eq!(requests[1].method, "DELETE");
     assert_eq!(
@@ -922,7 +926,7 @@ fn mv_to_another_list_resolves_it_first() {
     let result = tasks(env, &["mv", "3f9a", "-l", "Arbeit"]);
 
     assert_eq!(result.code, 0, "{}", result.err);
-    assert_eq!(result.out, "3f9a  [ ] Milk\n");
+    assert_eq!(result.out, "3f9a  [ ] Milk\nundo: tasks undo u1\n");
     let requests = requests_of(requests);
     assert_eq!(requests[1].path, "/api/lists/Arbeit/tasks?timeZone=UTC");
     assert_eq!(requests[2].path, "/api/tasks/3f9a-0000/move");
@@ -930,6 +934,149 @@ fn mv_to_another_list_resolves_it_first() {
         requests[2].body,
         Some(json!({ "listId": "b21c0000-2222", "parentId": null }))
     );
+}
+
+#[test]
+fn done_of_one_task_ends_with_the_undo_hint_in_the_server_s_language() {
+    let (url, _requests) = fake_server(vec![
+        answer("de", 200, one_task("aaaa", "Milch", json!({}))),
+        answer(
+            "de",
+            200,
+            json!({ "upserted": [changed("aaaa", "Milch", completed())], "deleted": [],
+                   "undo": "u1" }),
+        ),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["done", "aaaa"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "aaaa  [x] Milch\nrückgängig: tasks undo u1\n");
+}
+
+#[test]
+fn a_move_within_a_list_has_no_undo_hint() {
+    let (url, _requests) = fake_server(vec![
+        ok(one_task(
+            "b21c",
+            "Bread",
+            json!({ "parentId": "3f9a-0000" }),
+        )),
+        ok(one_task("3f9a", "Groceries", json!({}))),
+        ok(
+            json!({ "upserted": [changed("b21c", "Bread", json!({}))], "deleted": [],
+                   "undo": null }),
+        ),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["mv", "b21c", "--top"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "b21c  [ ] Bread\n");
+}
+
+#[test]
+fn undo_names_the_next_occurrence_it_deletes_from_the_open_tasks_read_first() {
+    let (url, requests) = fake_server(vec![
+        ok(json!({ "lists": [{ "id": "3f9a0000-1111" }] })),
+        ok(json!({ "list": { "id": "3f9a0000-1111", "name": "Chores" },
+                   "tasks": [one_task("77ab", "Water plants", json!({}))["task"]] })),
+        ok(
+            json!({ "upserted": [changed("aaaa", "Water plants", json!({}))],
+                   "deleted": ["77ab-0000"] }),
+        ),
+        ok(one_task("aaaa", "Water plants", json!({}))),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["undo", "u1"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "aaaa  [ ] Water plants\n77ab  [ ] Water plants  (deleted)\n"
+    );
+    let requests = requests_of(requests);
+    assert_eq!(
+        calls(&requests),
+        [
+            "GET /api/lists?timeZone=UTC",
+            "GET /api/lists/3f9a0000-1111/tasks?timeZone=UTC",
+            "POST /api/undo",
+            "GET /api/tasks/aaaa-0000?timeZone=UTC",
+        ]
+    );
+    assert_eq!(requests[2].body, Some(json!({ "undoId": "u1" })));
+}
+
+#[test]
+fn undo_json_prints_the_answer_without_reading_first() {
+    let undone = json!({ "upserted": [changed("aaaa", "Milk", json!({}))], "deleted": [] });
+    let (url, requests) = fake_server(vec![ok(undone.clone())]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["undo", "u1", "--json"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(serde_json::from_str::<Value>(&result.out).unwrap(), undone);
+    assert_eq!(calls(&requests_of(requests)), ["POST /api/undo"]);
+}
+
+#[test]
+fn undo_says_why_it_was_refused() {
+    let refusal = |status, code| {
+        answer(
+            "de",
+            status,
+            json!({ "message": "server text", "code": code }),
+        )
+    };
+    let no_lists = || ok(json!({ "lists": [] }));
+    let (url, _requests) = fake_server(vec![
+        no_lists(),
+        refusal(404, "undo_unavailable"),
+        no_lists(),
+        refusal(409, "undo_state_changed"),
+        refusal(409, "undo_list_gone"),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let used = tasks(env.clone(), &["undo", "u1"]);
+    assert_eq!(used.code, 1);
+    assert_eq!(
+        used.err,
+        "Nichts rückgängig zu machen: eine spätere Aktion hat es ersetzt, oder es wurde schon \
+         verwendet\n"
+    );
+
+    let changed = tasks(env.clone(), &["undo", "u2"]);
+    assert_eq!(changed.code, 1);
+    assert_eq!(changed.err, "Rückgängig nicht möglich: seitdem geändert\n");
+
+    let gone = tasks(env, &["undo", "u3", "--json"]);
+    assert_eq!(gone.code, 1);
+    let error: Value = serde_json::from_str(&gone.err).unwrap();
+    assert_eq!(
+        error,
+        json!({ "error": {
+            "code": "undo_list_gone", "message": "Can’t undo: changed since", "status": 409
+        }})
+    );
+}
+
+#[test]
+fn bare_undo_is_a_usage_error_and_help_tells_it_from_reopen() {
+    let (_dir, env) = machine("en_US.UTF-8", None);
+    assert_eq!(tasks(env.clone(), &["undo"]).code, 2);
+
+    let undo = tasks(env.clone(), &["undo", "--help"]);
+    assert_eq!(undo.code, 0);
+    assert!(undo.out.contains("exact previous state"), "{}", undo.out);
+    let reopen = tasks(env, &["reopen", "--help"]);
+    assert_eq!(reopen.code, 0);
+    assert!(reopen.out.contains("one-off Task"), "{}", reopen.out);
 }
 
 fn resolved_list() -> Canned {
@@ -1040,7 +1187,8 @@ fn done_of_a_recurring_task_labels_the_next_occurrence() {
     assert_eq!(
         result.out,
         "3f9a  [x] Standup  due Today  ↻\n\
-         77ab  [ ] Standup  due Wed 16 Dec  ↻  (next Occurrence)\n"
+         77ab  [ ] Standup  due Wed 16 Dec  ↻  (next Occurrence)\n\
+         undo: tasks undo u1\n"
     );
     assert_eq!(
         calls(&requests_of(requests))[2],
