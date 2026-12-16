@@ -75,15 +75,15 @@ fn fake_server(answers: Vec<Canned>) -> (String, mpsc::Receiver<Received>) {
             }
             answer.push_str("\r\n");
             answer.push_str(&body);
+            // Recorded before answering: once the CLI has its answer, a test may read the requests.
+            // A test that doesn't read them has dropped the receiver already.
+            let _ = sender.send(Received {
+                method,
+                path,
+                headers: received,
+                body: serde_json::from_slice(&sent).ok(),
+            });
             stream.write_all(answer.as_bytes()).unwrap();
-            sender
-                .send(Received {
-                    method,
-                    path,
-                    headers: received,
-                    body: serde_json::from_slice(&sent).ok(),
-                })
-                .unwrap();
         }
     });
     (url, receiver)
