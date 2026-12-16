@@ -197,18 +197,6 @@ The `tasks` CLI signs in with `tasks login`, a loopback flow of Tasks' own ([ADR
 
 The CLI sends the token as `Authorization: Bearer`. The `handle` hook accepts it only on `/api/lists*`, `/api/tasks*`, `/api/undo`, `/api/priority`, `/api/agenda` and `DELETE /api/cli/token` (which revokes the presenting token, `tasks logout`), and sets `locals.accessTokenId` there; everywhere else, such as Calendar Links, the Language choice, Access Token management and pages, it is ignored. Only the token's SHA-256 hash is stored (`access_tokens`), with the day it was last used, written at most once a day. Access Tokens never expire on their own; Settings lists them and revokes them through `DELETE /api/access-tokens/[id]`, which takes the session only. SvelteKit refuses a DELETE that has no content type and no `Origin` of the app's, so a client outside the browser sends `content-type: application/json` with its DELETEs.
 
-### Using the CLI
-
-Install the `tasks` CLI with `cargo install --git https://github.com/marcusleg/tasks tasks`, then sign it in:
-
-```sh
-tasks login https://tasks.example.com   # approve in the browser; --no-browser prints the URL instead
-tasks lists                             # your Lists: short id, name, open Tasks
-tasks logout                            # revokes this CLI's Access Token
-```
-
-It keeps the instance's URL and its Access Token in `config.toml` (readable only by you) in `$XDG_CONFIG_HOME/tasks/` (`~/.config/tasks/`), or `~/Library/Application Support/tasks/` on macOS; `TASKS_CONFIG_DIR` points it elsewhere. Every command takes `--json` and exits 0 (ok), 1 (error) or 2 (usage), and none ever prompts. Output is in your chosen Language, otherwise the one of your locale (`LC_ALL`, `LC_MESSAGES`, `LANG`); `--json`, flags and command names are always English.
-
 ### Pocket ID
 
 1. In Pocket ID, go to **Administration → OIDC Clients** and add a client named e.g. "Tasks".
@@ -237,3 +225,58 @@ SvelteKit 3's Node adapter doesn't read `ORIGIN`. It derives each request's orig
 - Serving the app over plain `http` (no TLS) needs `PROTOCOL_HEADER=x-forwarded-proto` and a proxy that sends `X-Forwarded-Proto: http`; without it every form post fails with "Cross-site POST form submissions are forbidden".
 
 If the two disagree, form posts are rejected with 403, so a misconfiguration fails closed. The OIDC redirect URL and the cookies' `Secure` flag always come from `ORIGIN`, not from request headers.
+
+## Command-line client
+
+The `tasks` CLI reads and changes your Lists and Tasks from a terminal. It acts as you through an Access Token, which it gets by signing in through the browser (see [Signing in the CLI](#signing-in-the-cli)).
+
+### Install
+
+Each [Release](https://github.com/marcusleg/tasks/releases) carries `tasks` for Linux x86_64 and aarch64 (static, any distribution) and macOS on Apple silicon, as `tasks-<version>-<target>.tar.gz`, with their SHA-256 sums in `tasks-<version>-sha256sums.txt`. The targets are `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`. Take the version of your Tasks server: the CLI warns when its major.minor differs.
+
+```sh
+version=X.Y.Z target=x86_64-unknown-linux-musl
+base=https://github.com/marcusleg/tasks/releases/download/v$version
+curl -fL -O "$base/tasks-$version-$target.tar.gz" -O "$base/tasks-$version-sha256sums.txt"
+sha256sum --check --ignore-missing "tasks-$version-sha256sums.txt"   # macOS: shasum -a 256 --check --ignore-missing
+tar -xzf "tasks-$version-$target.tar.gz"
+install tasks ~/.local/bin/                                           # any directory on your PATH
+```
+
+Elsewhere, or to build it yourself, install it with Cargo: `cargo install --locked --git https://github.com/marcusleg/tasks --tag vX.Y.Z tasks`.
+
+### Sign in and out
+
+```sh
+tasks login https://tasks.example.com   # approve in the browser; --no-browser prints the URL instead
+tasks logout                            # revokes this CLI's Access Token and forgets it
+```
+
+`tasks login` names its Access Token `<user>@<host>`, or what `--name` says. Logging in again to the same instance revokes the CLI's previous Access Token.
+
+The CLI keeps the instance's URL and its Access Token in `config.toml` (readable only by you) in `$XDG_CONFIG_HOME/tasks/` (`~/.config/tasks/`), or `~/Library/Application Support/tasks/` on macOS. `TASKS_CONFIG_DIR` points it at another directory.
+
+An Access Token never expires on its own. To cut off a CLI you no longer have, such as on a lost laptop, revoke its Access Token under **Access Tokens** in Settings: that CLI stops working at once.
+
+### Use
+
+```sh
+tasks lists                      # your Lists: short id, name, open Tasks
+tasks show Groceries             # a List's open Tasks, by name or short id
+tasks add "Buy milk" -l Groceries
+tasks agenda                     # your dated Tasks by day, Overdue first
+```
+
+Lists and Tasks are named by their short id (as `tasks lists` and `tasks show` print it) or any longer prefix of their id; Lists also by name. `tasks --help` and `tasks <command> --help` list the rest.
+
+Output is in your chosen Language, otherwise the one of your locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), with colour only on a terminal.
+
+### Scripting
+
+Every command takes `--json` and then prints JSON instead of text. JSON, flags and command names are always English:
+
+```sh
+tasks lists --json | jq -r '.lists[] | "\(.name): \(.openCount)"'
+```
+
+Exit codes are 0 (ok), 1 (error) and 2 (usage), and no command ever prompts.
