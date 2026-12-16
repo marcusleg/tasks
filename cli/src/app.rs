@@ -123,6 +123,21 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Prints `json` with `--json`, otherwise the text `render` writes.
+    pub fn print(
+        &mut self,
+        json: &Value,
+        render: impl FnOnce(&Self) -> String,
+    ) -> Result<(), Error> {
+        if self.json {
+            self.print_json(json)
+        } else {
+            let text = render(self);
+            write!(self.out, "{text}")
+        }
+        .map_err(Error::from)
+    }
+
     /// Prints `value` as `--json` output.
     pub fn print_json(&mut self, value: &Value) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(value).expect("JSON values serialize");

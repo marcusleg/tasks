@@ -114,7 +114,7 @@ The schema lives in `src/lib/server/db/schema.ts`. After changing it, run `npm r
 
 ### The CLI
 
-The `tasks` CLI is a Cargo project in `cli/` ([ADR 0007](docs/adr/0007-the-cli-shares-the-browsers-api.md)): `cargo build`, `cargo test`, `cargo fmt` and `cargo clippy -- -D warnings` there; CI runs them in `.github/workflows/cli.yml`. `cli/Cargo.toml`'s version follows `package.json`'s, which a test checks. Its messages are `cli/messages/{en,de}.json`, embedded in the binary; a test fails when their keys or `{placeholders}` differ. `npm run test:e2e` builds it first, and the `cli-*.e2e.ts` specs run it against the app through `cli(page)` from `e2e/cli.ts`: that signs the page in, runs `tasks login --no-browser` with a fresh `TASKS_CONFIG_DIR`, approves the printed URL in the page and returns a `tasks(...args)` runner. They assert on `--json` only.
+The `tasks` CLI is a Cargo project in `cli/` ([ADR 0007](docs/adr/0007-the-cli-shares-the-browsers-api.md)): `cargo build`, `cargo test`, `cargo fmt` and `cargo clippy -- -D warnings` there; CI runs them in `.github/workflows/cli.yml`. `cli/Cargo.toml`'s version follows `package.json`'s, which a test checks. Its messages are `cli/messages/{en,de}.json`, embedded in the binary; a test fails when their keys or `{placeholders}` differ. They include all of `--help` (`help.tasks.<command>`, `help.tasks.<command>.<argument>` or a shared `help.arg.<argument>`; a test fails when a command or argument has none, or a `help.` message is unused) and the usage errors (`usage.`). A count has a `.one` and an `.other` form (`lists.deleted.one`), which `Language::plural` picks. `npm run test:e2e` builds it first, and the `cli-*.e2e.ts` specs run it against the app through `cli(page)` from `e2e/cli.ts`: that signs the page in, runs `tasks login --no-browser` with a fresh `TASKS_CONFIG_DIR`, approves the printed URL in the page and returns a `tasks(...args)` runner. They assert on `--json` only.
 
 Every `/api` answer carries `Tasks-Version` (`package.json`'s version; the CLI warns when its major.minor differs) and `Content-Language` (the request's Language, which the CLI prints that command's output in).
 
@@ -279,7 +279,7 @@ Wherever the app would ask which Occurrences of a repeating Task a change applie
 
 Completing, deleting or moving one Task to another List ends with `undo: tasks undo <id>`, which puts back exactly what that action changed, as the app's Undo does. Only your latest such action can be undone, once.
 
-Output is in your chosen Language, otherwise the one of your locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), with colour only on a terminal.
+Output is in your chosen Language, otherwise the one of your locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), with colour only on a terminal. `--help` and usage errors, which come before the CLI asks the server, are in your locale's.
 
 ### Scripting
 
@@ -289,4 +289,6 @@ Every command takes `--json` and then prints JSON instead of text. JSON, flags a
 tasks lists --json | jq -r '.lists[] | "\(.name): \(.openCount)"'
 ```
 
-Exit codes are 0 (ok), 1 (error) and 2 (usage), and no command ever prompts.
+A change prints the server's answer: the Tasks it changed, and its `undo` id where it has one. `done`, `reopen` and `rm` of several Tasks print an array instead, an answer or an `error` (with the Task's `ref`) for each Task in turn.
+
+An error is `{"error": {"code", "message", "status"}}` on stderr, with an English `message`; a usage error's `code` is `usage`. Exit codes are 0 (ok), 1 (error) and 2 (usage), and no command ever prompts.

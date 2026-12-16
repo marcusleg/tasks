@@ -25,6 +25,8 @@ export const API_ERROR_CODES = [
 	'undo_list_gone',
 	'undo_state_changed',
 	'undo_unavailable',
+	// `tasks agenda --from` a day after `--to` (ADR 0007).
+	'agenda_from_after_to',
 	// A short id or List name the CLI sent that fits more than one (ADR 0007); the browser sends
 	// full ids. The answer lists the `candidates`.
 	'ambiguous'

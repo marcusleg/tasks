@@ -150,4 +150,8 @@ test('agenda --from --to returns the days of that range', async ({ page }) => {
 		[day(10), ['Inside']],
 		[day(14), ['Last day']]
 	]);
+	// A range that ends before it starts is refused with a code the CLI translates.
+	const reversed = await tasks('agenda', '--from', '+2w', '--to', '+1w', '--json');
+	expect(reversed.code).toBe(1);
+	expect(JSON.parse(reversed.stderr).error.code).toBe('agenda_from_after_to');
 });

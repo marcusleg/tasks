@@ -1,11 +1,15 @@
 //! Planned Dates, Due Dates and Recurrence as the server sends them (`#lib/domain/dates` and
 //! `#lib/domain/recurrence`), and how the readable output writes them: in the app's words
 //! (`Today`, `Tue 9 Dec`, `10:00 (1h)`; `Heute`, `Di. 9. Dez.`), relative to a [`Viewer`].
+//!
+//! The words follow the app's, which the browser writes with `formatTaskDate` in
+//! `src/lib/domain/date-display.ts` and `describeRecurrence` in `src/lib/domain/recurring-tasks.ts`:
+//! a change there belongs here too.
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
 
@@ -28,20 +32,43 @@ pub enum TaskDate {
     },
 }
 
-/// A Recurrence (`SerializedRecurrence`); fields the CLI doesn't show are ignored.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+/// A Recurrence (`SerializedRecurrence`), as the server sends and takes it; fields the CLI
+/// doesn't know are ignored.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Recurrence {
-    pub frequency: String,
+    pub frequency: Frequency,
     pub interval: u32,
-    pub end: RecurrenceEnd,
-    pub anchor: String,
     /// ISO weekdays (1 = Monday) of a weekly rule.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weekdays: Option<Vec<u8>>,
+    pub end: RecurrenceEnd,
+    pub anchor: Anchor,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Frequency {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+    /// One of a newer server: written as a plain "Repeats".
+    #[serde(other)]
+    Other,
+}
+
+/// What the next Occurrence is counted from.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Anchor {
+    Schedule,
+    Completion,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum RecurrenceEnd {
     Never,
@@ -208,17 +235,18 @@ impl Recurrence {
         let language = viewer.language;
         let t = |key: &str, args: &[(&str, &str)]| language.t(key, args);
         let count = self.interval.to_string();
-        let unit = match self.frequency.as_str() {
-            "daily" => "days",
-            "weekly" => "weeks",
-            "monthly" => "months",
-            "yearly" => "years",
-            _ => "",
+        let names = match self.frequency {
+            Frequency::Daily => Some(("daily", "days")),
+            Frequency::Weekly => Some(("weekly", "weeks")),
+            Frequency::Monthly => Some(("monthly", "months")),
+            Frequency::Yearly => Some(("yearly", "years")),
+            Frequency::Other => None,
         };
-        let mut text = match (unit, self.interval) {
-            ("", _) => t("recurrence.repeats", &[]),
-            (_, 1) => t(&format!("recurrence.{}", self.frequency), &[]),
-            (unit, _) => t(&format!("recurrence.every_{unit}"), &[("count", &count)]),
+        // An interval of 1 has its own words ("Repeats weekly"), so "every {count}" is never 1.
+        let mut text = match (names, self.interval) {
+            (None, _) => t("recurrence.repeats", &[]),
+            (Some((once, _)), 1) => t(&format!("recurrence.{once}"), &[]),
+            (Some((_, unit)), _) => t(&format!("recurrence.every_{unit}"), &[("count", &count)]),
         };
         if let Some(weekdays) = self.weekdays.as_ref().filter(|days| !days.is_empty()) {
             let names = language.t("date.weekdays", &[]);
@@ -230,7 +258,7 @@ impl Recurrence {
                 .join(", ");
             text = t("recurrence.on", &[("summary", &text), ("days", &days)]);
         }
-        if self.anchor == "completion" {
+        if self.anchor == Anchor::Completion {
             text = t("recurrence.after_completion", &[("summary", &text)]);
         }
         match &self.end {
@@ -241,10 +269,9 @@ impl Recurrence {
                     .map_or_else(|_| date.clone(), |date| format_date(date, viewer));
                 t("recurrence.until", &[("summary", &text), ("date", &date)])
             }
-            RecurrenceEnd::Count { count } => t(
-                "recurrence.count",
-                &[("summary", &text), ("count", &count.to_string())],
-            ),
+            RecurrenceEnd::Count { count } => {
+                language.plural("recurrence.count", u64::from(*count), &[("summary", &text)])
+            }
         }
     }
 }
@@ -342,12 +369,12 @@ pub mod tests {
         assert!(!at("2026-12-09T10:01", "Europe/Berlin", None).is_overdue(&en));
     }
 
-    fn rule(frequency: &str, interval: u32, end: RecurrenceEnd) -> Recurrence {
+    fn rule(frequency: Frequency, interval: u32, end: RecurrenceEnd) -> Recurrence {
         Recurrence {
-            frequency: frequency.into(),
+            frequency,
             interval,
             end,
-            anchor: "schedule".into(),
+            anchor: Anchor::Schedule,
             weekdays: None,
         }
     }
@@ -357,7 +384,7 @@ pub mod tests {
         let (en, de) = (viewer(Language::En), viewer(Language::De));
         let weekly = Recurrence {
             weekdays: Some(vec![1, 4]),
-            ..rule("weekly", 2, RecurrenceEnd::Never)
+            ..rule(Frequency::Weekly, 2, RecurrenceEnd::Never)
         };
         assert_eq!(weekly.describe(&en), "Repeats every 2 weeks on Mon, Thu");
         assert_eq!(
@@ -366,8 +393,8 @@ pub mod tests {
         );
 
         let daily = Recurrence {
-            anchor: "completion".into(),
-            ..rule("daily", 1, RecurrenceEnd::Count { count: 5 })
+            anchor: Anchor::Completion,
+            ..rule(Frequency::Daily, 1, RecurrenceEnd::Count { count: 5 })
         };
         assert_eq!(
             daily.describe(&en),
@@ -382,11 +409,11 @@ pub mod tests {
             date: "2027-01-09".into(),
         };
         assert_eq!(
-            rule("monthly", 1, until.clone()).describe(&en),
+            rule(Frequency::Monthly, 1, until.clone()).describe(&en),
             "Repeats monthly, until Sat 9 Jan 2027"
         );
         assert_eq!(
-            rule("yearly", 3, until).describe(&de),
+            rule(Frequency::Yearly, 3, until).describe(&de),
             "Wiederholt sich alle 3 Jahre, bis Sa. 9. Jan. 2027"
         );
     }
@@ -403,5 +430,23 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!(rule.end, RecurrenceEnd::Count { count: 3 });
+        let newer: Recurrence = serde_json::from_str(
+            r#"{"frequency":"hourly","interval":2,"end":{"kind":"never"},"anchor":"schedule"}"#,
+        )
+        .unwrap();
+        assert_eq!(newer.describe(&viewer(Language::En)), "Repeats");
+    }
+
+    #[test]
+    fn a_single_occurrence_count_is_singular() {
+        let once = rule(Frequency::Daily, 1, RecurrenceEnd::Count { count: 1 });
+        assert_eq!(
+            once.describe(&viewer(Language::En)),
+            "Repeats daily, 1 time in all"
+        );
+        assert_eq!(
+            once.describe(&viewer(Language::De)),
+            "Wiederholt sich täglich, insgesamt 1-mal"
+        );
     }
 }

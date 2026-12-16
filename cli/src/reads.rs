@@ -1,37 +1,53 @@
-//! `tasks show`, `tasks priority` and `tasks agenda`: the reads (ADR 0007). `--json` prints the
+//! The reads (ADR 0007): `tasks lists`, `show`, `priority` and `agenda`. `--json` prints the
 //! server's answers; the readable output writes one line per Task: short id, checkbox, Title,
 //! then Priority, Planned Date, Due Date and ↻ for a Recurrence, when set.
 
 use jiff::civil::Date;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::{Client, Method};
+use crate::api::{self, Client, Method};
 use crate::app::App;
 use crate::dates::{Recurrence, TaskDate, Viewer};
 use crate::error::Error;
+use crate::i18n::Language;
 
-/// A Task as the read endpoints answer it (`SerializedTask` plus `shortId`); other fields are
-/// ignored.
+/// A Task's Priority.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    High,
+    Medium,
+    Low,
+}
+
+impl Priority {
+    fn name(self) -> &'static str {
+        match self {
+            Priority::High => "high",
+            Priority::Medium => "medium",
+            Priority::Low => "low",
+        }
+    }
+}
+
+/// A Task as the server answers it (`SerializedTask`, plus `shortId` from the reads); other
+/// fields are ignored.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
-    #[serde(default)]
     pub id: String,
     /// Missing from write answers (`TaskChanges`); the CLI fills it in before printing them.
     #[serde(default)]
     pub short_id: String,
-    #[serde(default)]
     pub list_id: String,
-    #[serde(default)]
     pub parent_id: Option<String>,
     pub title: String,
-    #[serde(default)]
     pub description: String,
     pub planned: Option<TaskDate>,
     pub due: Option<TaskDate>,
-    pub priority: Option<String>,
+    pub priority: Option<Priority>,
     pub completed_at: Option<String>,
     pub recurrence: Option<Recurrence>,
     /// In the Priority View and the Agenda, and for one Task: a Subtask's parent.
@@ -42,18 +58,43 @@ pub struct Task {
     pub subtasks: Vec<Task>,
 }
 
+/// A List as one List's answers carry it: `{ list }` and the start of `GET /api/lists/[ref]/tasks`.
+#[derive(Debug, Deserialize)]
+pub struct ListRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// `POST /api/lists` and `PATCH /api/lists/[ref]`.
+#[derive(Debug, Deserialize)]
+pub struct ListAnswer {
+    pub list: ListRef,
+}
+
+/// `GET /api/lists`: the User's Lists in List order.
+#[derive(Debug, Deserialize)]
+pub struct Lists {
+    pub lists: Vec<ListSummary>,
+}
+
+/// A List of `GET /api/lists`, with its counts (Subtasks included in both).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSummary {
+    pub id: String,
+    pub name: String,
+    pub short_id: String,
+    pub open_count: u64,
+    pub total_count: u64,
+}
+
 /// `GET /api/lists/[ref]/tasks`.
 #[derive(Debug, Deserialize)]
 pub struct ListTasks {
-    pub list: ListHeading,
+    pub list: ListRef,
     pub tasks: Vec<Task>,
     #[serde(default)]
     pub completed: Option<Vec<Task>>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ListHeading {
-    pub name: String,
 }
 
 /// `GET /api/tasks/[ref]`.
@@ -70,7 +111,7 @@ pub struct PriorityView {
 
 #[derive(Debug, Deserialize)]
 pub struct PriorityGroup {
-    pub priority: String,
+    pub priority: Priority,
     pub tasks: Vec<Task>,
 }
 
@@ -87,16 +128,6 @@ pub struct AgendaDay {
     pub tasks: Vec<Task>,
 }
 
-#[derive(Debug, Deserialize)]
-struct ListIds {
-    lists: Vec<ListId>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ListId {
-    id: String,
-}
-
 /// Percent-encodes a path segment or query value: everything but `A-Z a-z 0-9 - . _ ~`.
 pub fn encode(text: &str) -> String {
     text.bytes()
@@ -109,32 +140,35 @@ pub fn encode(text: &str) -> String {
         .collect()
 }
 
-/// What the commands share: the signed-in client and the machine's zone.
-pub struct Reader {
+/// The signed-in User's side of the API: the client and the machine's zone. The reads are here,
+/// the writes in `writes`.
+pub struct Session {
     pub client: Client,
     pub zone: String,
 }
 
-impl Reader {
+impl Session {
     pub fn new(app: &App) -> Result<Self, Error> {
         let config = app.signed_in()?;
-        Ok(Reader {
+        Ok(Session {
             client: app.client(&config.url, Some(&config.token)),
             zone: app.viewer().zone_name().to_owned(),
         })
+    }
+
+    /// `body` as `T`, or [`Error::UnexpectedAnswer`].
+    pub fn parse<T: DeserializeOwned>(&self, body: &Value) -> Result<T, Error> {
+        api::parse(&self.client.url, Some(body))
     }
 
     /// GETs `path` (with `?timeZone=` added): the JSON as it came, and as `T`.
     pub fn get<T: DeserializeOwned>(&self, app: &mut App, path: &str) -> Result<(Value, T), Error> {
         let separator = if path.contains('?') { '&' } else { '?' };
         let path = format!("{path}{separator}timeZone={}", encode(&self.zone));
-        let unexpected = || Error::UnexpectedAnswer {
-            url: self.client.url.clone(),
-        };
         let body = app
             .call(&self.client, Method::Get, &path, None)?
-            .ok_or_else(unexpected)?;
-        let parsed = serde_json::from_value(body.clone()).map_err(|_| unexpected())?;
+            .unwrap_or(Value::Null);
+        let parsed = self.parse(&body)?;
         Ok((body, parsed))
     }
 
@@ -153,12 +187,32 @@ pub fn is_not_found(error: &Error) -> bool {
     matches!(error, Error::Api { status: 404, .. })
 }
 
+/// A 404 as `missing`: the reference the CLI sent names nothing.
+pub fn or_missing(missing: impl FnOnce() -> Error) -> impl FnOnce(Error) -> Error {
+    |error| {
+        if is_not_found(&error) {
+            missing()
+        } else {
+            error
+        }
+    }
+}
+
+/// `tasks lists`: each List's short id, name and open Tasks, in List order.
+pub fn lists(app: &mut App) -> Result<(), Error> {
+    let session = Session::new(app)?;
+    let (json, lists): (_, Lists) = session.get(app, "/api/lists")?;
+    app.print(&json, |app| {
+        render_lists(&lists.lists, app.language, app.color)
+    })
+}
+
 /// `tasks show [<list>…] [--completed]`, or `tasks show <task>`: one argument that names no List
 /// is looked up as a Task.
 pub fn show(app: &mut App, refs: &[String], completed: bool) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
     let refs = if refs.is_empty() {
-        let (_, lists): (_, ListIds) = reader.get(app, "/api/lists")?;
+        let (_, lists): (_, Lists) = session.get(app, "/api/lists")?;
         lists.lists.into_iter().map(|list| list.id).collect()
     } else {
         refs.to_vec()
@@ -166,62 +220,43 @@ pub fn show(app: &mut App, refs: &[String], completed: bool) -> Result<(), Error
 
     let mut answers = Vec::new();
     for reference in &refs {
-        match reader.list(app, reference, completed) {
+        match session.list(app, reference, completed) {
             Ok(answer) => answers.push(answer),
             Err(error) if is_not_found(&error) && refs.len() == 1 => {
-                return show_task(app, &reader, reference);
+                return show_task(app, &session, reference);
             }
             Err(error) => return Err(error),
         }
     }
 
-    if app.json {
-        let lists: Vec<&Value> = answers.iter().map(|(json, _)| json).collect();
-        app.print_json(&json!({ "lists": lists }))
-    } else {
-        let lists: Vec<ListTasks> = answers.into_iter().map(|(_, list)| list).collect();
-        let text = render_show(&lists, &app.viewer(), app.color);
-        write!(app.out, "{text}")
-    }
-    .map_err(Error::from)
+    let (json, lists): (Vec<Value>, Vec<ListTasks>) = answers.into_iter().unzip();
+    app.print(&json!({ "lists": json }), |app| {
+        render_show(&lists, &app.viewer(), app.color)
+    })
 }
 
-fn show_task(app: &mut App, reader: &Reader, reference: &str) -> Result<(), Error> {
-    let (json, answer): (_, OneTask) = reader
+fn show_task(app: &mut App, session: &Session, reference: &str) -> Result<(), Error> {
+    let (json, answer): (_, OneTask) = session
         .get(app, &format!("/api/tasks/{}", encode(reference)))
-        .map_err(|error| {
-            if is_not_found(&error) {
-                Error::NoSuchListOrTask(reference.to_owned())
-            } else {
-                error
-            }
-        })?;
-    if app.json {
-        app.print_json(&json)
-    } else {
-        let text = render_task(&answer.task, &app.viewer(), app.color);
-        write!(app.out, "{text}")
-    }
-    .map_err(Error::from)
+        .map_err(or_missing(|| Error::NoSuchListOrTask(reference.to_owned())))?;
+    app.print(&json, |app| {
+        render_task(&answer.task, &app.viewer(), app.color)
+    })
 }
 
 /// `tasks priority`.
 pub fn priority(app: &mut App) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
-    let (json, view): (_, PriorityView) = reader.get(app, "/api/priority")?;
-    if app.json {
-        app.print_json(&json)
-    } else {
-        let text = render_priority(&view, &app.viewer(), app.color);
-        write!(app.out, "{text}")
-    }
-    .map_err(Error::from)
+    let session = Session::new(app)?;
+    let (json, view): (_, PriorityView) = session.get(app, "/api/priority")?;
+    app.print(&json, |app| {
+        render_priority(&view, &app.viewer(), app.color)
+    })
 }
 
 /// `tasks agenda`: Overdue (when the range starts today or earlier), then each day from `from`
 /// (today) to `to` (7 days after `from`), both included.
 pub fn agenda(app: &mut App, from: Option<Date>, to: Option<Date>) -> Result<(), Error> {
-    let reader = Reader::new(app)?;
+    let session = Session::new(app)?;
     let range: Vec<String> = [("from", from), ("to", to)]
         .into_iter()
         .filter_map(|(name, day)| Some(format!("{name}={}", day?)))
@@ -231,14 +266,10 @@ pub fn agenda(app: &mut App, from: Option<Date>, to: Option<Date>) -> Result<(),
     } else {
         format!("/api/agenda?{}", range.join("&"))
     };
-    let (json, agenda): (_, Agenda) = reader.get(app, &path)?;
-    if app.json {
-        app.print_json(&json)
-    } else {
-        let text = render_agenda(&agenda, &app.viewer(), app.color);
-        write!(app.out, "{text}")
-    }
-    .map_err(Error::from)
+    let (json, agenda): (_, Agenda) = session.get(app, &path)?;
+    app.print(&json, |app| {
+        render_agenda(&agenda, &app.viewer(), app.color)
+    })
 }
 
 const BOLD: &str = "\x1b[1m";
@@ -277,6 +308,11 @@ impl Style {
         }
     }
 
+    /// A short id, padded and dimmed.
+    fn id(&self, short_id: &str) -> String {
+        self.paint(DIM, &format!("{short_id:<width$}", width = self.id_width))
+    }
+
     fn header(&self, text: &str) -> String {
         format!("{}\n", self.paint(BOLD, text))
     }
@@ -285,6 +321,27 @@ impl Style {
     fn indent(&self) -> String {
         " ".repeat(self.id_width + 2)
     }
+}
+
+/// The readable `tasks lists`: one line per List, columns aligned.
+pub fn render_lists(lists: &[ListSummary], language: Language, color: bool) -> String {
+    if lists.is_empty() {
+        return format!("{}\n", language.t("lists.none", &[]));
+    }
+    let width = |text: &str| text.chars().count();
+    let style = Style {
+        color,
+        id_width: lists.iter().map(|l| width(&l.short_id)).max().unwrap_or(0),
+    };
+    let name_width = lists.iter().map(|l| width(&l.name)).max().unwrap_or(0);
+    lists
+        .iter()
+        .map(|list| {
+            let open = language.t("lists.open", &[("count", &list.open_count.to_string())]);
+            let id = style.id(&list.short_id);
+            format!("{id}  {:<name_width$}  {open}\n", list.name)
+        })
+        .collect()
 }
 
 /// One Task's line: `3f9a  [ ] Title  !high  Today 10:00 (1h)  due Fri 11 Dec  ↻`. A Subtask
@@ -296,10 +353,7 @@ pub fn task_line(
     viewer: &Viewer,
     style: &Style,
 ) -> String {
-    let id = style.paint(
-        DIM,
-        &format!("{:<width$}", task.short_id, width = style.id_width),
-    );
+    let id = style.id(&task.short_id);
     let checkbox = if task.completed_at.is_some() {
         "[x]"
     } else {
@@ -315,12 +369,12 @@ pub fn task_line(
         line.push_str("  ");
         line.push_str(&text);
     };
-    if let Some(priority) = &task.priority {
-        let short = match priority.as_str() {
-            "medium" => "med",
-            other => other,
-        };
-        extra(format!("!{short}"));
+    if let Some(priority) = task.priority {
+        extra(
+            viewer
+                .language
+                .t(&format!("priority.mark_{}", priority.name()), &[]),
+        );
     }
     if let Some(planned) = &task.planned {
         extra(planned.format(viewer));
@@ -339,7 +393,6 @@ pub fn task_line(
     line.push('\n');
     line
 }
-
 /// Tasks with their Subtasks indented under them.
 fn nested_lines(tasks: &[Task], viewer: &Viewer, style: &Style) -> String {
     tasks
@@ -417,7 +470,7 @@ pub fn render_priority(view: &PriorityView, viewer: &Viewer, color: bool) -> Str
         .map(|group| {
             let name = viewer
                 .language
-                .t(&format!("priority.{}", group.priority), &[]);
+                .t(&format!("priority.{}", group.priority.name()), &[]);
             let lines: String = group
                 .tasks
                 .iter()
@@ -468,7 +521,6 @@ pub fn render_agenda(agenda: &Agenda, viewer: &Viewer, color: bool) -> String {
 mod tests {
     use super::*;
     use crate::dates::tests::viewer;
-    use crate::i18n::Language;
 
     fn task(id: &str, title: &str, extra: Value) -> Task {
         let mut json = json!({
@@ -511,7 +563,8 @@ mod tests {
         };
         vec![
             ListTasks {
-                list: ListHeading {
+                list: ListRef {
+                    id: "l1".into(),
                     name: "Chores".into(),
                 },
                 tasks: vec![
@@ -529,7 +582,8 @@ mod tests {
                 )]),
             },
             ListTasks {
-                list: ListHeading {
+                list: ListRef {
+                    id: "l2".into(),
                     name: "Hidden".into(),
                 },
                 tasks: vec![],
@@ -560,10 +614,10 @@ mod tests {
         assert_eq!(
             render_show(&sample_lists(), &viewer(Language::De), false),
             "Chores\n\
-             3f9a   [ ] Plan party  !high  Fr. 11. Dez. 18:00 (2 Std.)  ↻\n\
+             3f9a   [ ] Plan party  !hoch  Fr. 11. Dez. 18:00 (2 Std.)  ↻\n\
              b21c     [ ] Invite people  überfällig Gestern\n\
              c0de1    [x] Book room\n\
-             77ab   [ ] Milk  !med  fällig Morgen\n\
+             77ab   [ ] Milk  !mittel  fällig Morgen\n\
              \x20      Erledigt\n\
              9e0f   [x] Taxes  fällig Di. 1. Dez.\n\
              \n\
@@ -616,14 +670,11 @@ mod tests {
     }
 
     fn sample_priority() -> PriorityView {
-        let group = |priority: &str, tasks| PriorityGroup {
-            priority: priority.into(),
-            tasks,
-        };
+        let group = |priority, tasks| PriorityGroup { priority, tasks };
         PriorityView {
             groups: vec![
                 group(
-                    "high",
+                    Priority::High,
                     vec![
                         task(
                             "3f9a",
@@ -637,9 +688,9 @@ mod tests {
                         ),
                     ],
                 ),
-                group("medium", vec![]),
+                group(Priority::Medium, vec![]),
                 group(
-                    "low",
+                    Priority::Low,
                     vec![task("c0de", "Plants", json!({ "priority": "low" }))],
                 ),
             ],
@@ -660,11 +711,11 @@ mod tests {
         assert_eq!(
             render_priority(&sample_priority(), &viewer(Language::De), false),
             "Hoch\n\
-             3f9a    [ ] Taxes  !high  fällig Heute\n\
-             b21c12  [ ] Party › Cake  !high\n\
+             3f9a    [ ] Taxes  !hoch  fällig Heute\n\
+             b21c12  [ ] Party › Cake  !hoch\n\
              \n\
              Niedrig\n\
-             c0de    [ ] Plants  !low\n"
+             c0de    [ ] Plants  !niedrig\n"
         );
         let empty = PriorityView { groups: vec![] };
         assert_eq!(
@@ -737,6 +788,49 @@ mod tests {
              Mo. 14. Dez.\n\
              c0de  [ ] Party › Invite people  fällig Mo. 14. Dez.\n"
         );
+    }
+
+    fn sample_lists_summary() -> Vec<ListSummary> {
+        let list = |id: &str, name: &str, open| ListSummary {
+            id: format!("{id}-full"),
+            name: name.into(),
+            short_id: id.into(),
+            open_count: open,
+            total_count: open,
+        };
+        vec![
+            list("3f9a", "Groceries", 4),
+            list("b21c12", "Work", 12),
+            list("0c4e", "Einkäufe", 0),
+        ]
+    }
+
+    #[test]
+    fn lists_in_english() {
+        assert_eq!(
+            render_lists(&sample_lists_summary(), Language::En, false),
+            "3f9a    Groceries  4 open\n\
+             b21c12  Work       12 open\n\
+             0c4e    Einkäufe   0 open\n"
+        );
+        assert_eq!(render_lists(&[], Language::En, false), "No Lists.\n");
+    }
+
+    #[test]
+    fn lists_in_german() {
+        assert_eq!(
+            render_lists(&sample_lists_summary(), Language::De, false),
+            "3f9a    Groceries  4 offen\n\
+             b21c12  Work       12 offen\n\
+             0c4e    Einkäufe   0 offen\n"
+        );
+        assert_eq!(render_lists(&[], Language::De, false), "Keine Listen.\n");
+    }
+
+    #[test]
+    fn colour_dims_the_short_ids() {
+        let text = render_lists(&sample_lists_summary()[..1], Language::En, true);
+        assert_eq!(text, "\x1b[2m3f9a\x1b[0m  Groceries  4 open\n");
     }
 
     #[test]

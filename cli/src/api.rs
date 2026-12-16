@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ureq::Agent;
 use ureq::http::Response;
@@ -160,6 +161,15 @@ impl Answer {
             }
         }
     }
+}
+
+/// An answer's JSON body as `T`; none, or one of another shape, is [`Error::UnexpectedAnswer`]
+/// from `url`.
+pub fn parse<T: DeserializeOwned>(url: &str, body: Option<&Value>) -> Result<T, Error> {
+    body.and_then(|body| T::deserialize(body).ok())
+        .ok_or_else(|| Error::UnexpectedAnswer {
+            url: url.to_owned(),
+        })
 }
 
 /// `major.minor` of a version such as `1.4.2`.

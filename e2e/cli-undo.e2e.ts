@@ -16,8 +16,6 @@ interface Changes {
 	undo?: string | null;
 }
 
-const NOTHING_TO_UNDO = 'Nothing to undo: a later action replaced it, or it was used\n';
-
 test.beforeEach(async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 });
@@ -29,13 +27,19 @@ async function json<T>(tasks: Tasks, ...args: string[]): Promise<T> {
 	return JSON.parse(result.stdout) as T;
 }
 
-/** Runs `tasks …args` for its readable output and returns the id its undo hint names. */
+/** Runs `tasks …args --json` and returns its answer's `undo` id. */
 async function undoId(tasks: Tasks, ...args: string[]): Promise<string> {
-	const result = await tasks(...args);
-	expect(result.code, result.stderr).toBe(0);
-	const hint = /\nundo: tasks undo (\S+)\n$/.exec(result.stdout);
-	expect(hint, result.stdout).not.toBeNull();
-	return (hint as RegExpExecArray)[1];
+	const { undo } = await json<Changes>(tasks, ...args);
+	expect(undo).toEqual(expect.any(String));
+	return undo as string;
+}
+
+/** Runs `tasks …args --json`, expects it to fail, and returns its error's `code`. */
+async function errorCode(tasks: Tasks, ...args: string[]): Promise<string> {
+	const result = await tasks(...args, '--json');
+	expect(result.code).toBe(1);
+	expect(result.stdout).toBe('');
+	return (JSON.parse(result.stderr) as { error: { code: string } }).error.code;
 }
 
 /** Party with the Subtasks Cake and Candles, in the User's first List. */
@@ -95,24 +99,21 @@ test('done, rm and mv -l print an undo id, and tasks undo puts the Task back wit
 	expect(state(await shown(tasks, before.id))).toEqual(state(before));
 
 	// Used once: the same id again has nothing to undo.
-	const again = await tasks('undo', removed);
-	expect(again.code).toBe(1);
-	expect(again.stderr).toBe(NOTHING_TO_UNDO);
-	expect(again.stdout).toBe('');
+	expect(await errorCode(tasks, 'undo', removed)).toBe('undo_unavailable');
 });
 
-test('done a b prints no undo hint, and --json has each answer’s undo', async ({ page }) => {
+test('done of several Tasks answers each, with its own undo id', async ({ page }) => {
 	const tasks = await cli(page);
 	const a = (await json<Changes>(tasks, 'add', 'A')).upserted[0];
 	const b = (await json<Changes>(tasks, 'add', 'B')).upserted[0];
-	const c = (await json<Changes>(tasks, 'add', 'C')).upserted[0];
 
-	const result = await tasks('done', a.id, b.id);
-	expect(result.code, result.stderr).toBe(0);
-	expect(result.stdout).not.toContain('undo');
+	const answers = await json<Changes[]>(tasks, 'done', a.id, b.id);
 
-	const answers = await json<Changes[]>(tasks, 'done', c.id);
-	expect(answers[0].undo).toEqual(expect.any(String));
+	expect(answers.map((answer) => answer.upserted[0].id)).toEqual([a.id, b.id]);
+	expect(answers.every((answer) => typeof answer.undo === 'string')).toBe(true);
+	// Only the latest action can be undone.
+	expect(await errorCode(tasks, 'undo', answers[0].undo as string)).toBe('undo_unavailable');
+	await json<Changes>(tasks, 'undo', answers[1].undo as string);
 });
 
 test('an undo id is gone once the browser takes a later undoable action', async ({ page }) => {
@@ -131,8 +132,6 @@ test('an undo id is gone once the browser takes a later undoable action', async 
 		.click();
 	expect((await completed).ok()).toBe(true);
 
-	const result = await tasks('undo', removed);
-	expect(result.code).toBe(1);
-	expect(result.stderr).toBe(NOTHING_TO_UNDO);
+	expect(await errorCode(tasks, 'undo', removed)).toBe('undo_unavailable');
 	expect((await tasks('show', milk.id, '--json')).code).toBe(1);
 });

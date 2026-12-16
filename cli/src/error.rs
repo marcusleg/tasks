@@ -40,7 +40,9 @@ pub enum Error {
     /// A change to an open recurring Task, or a Subtask of one, without `--this` or `--future`.
     ScopeRequired {
         action: ScopeAction,
-        series: String,
+        /// The repeating Task's Title.
+        task: String,
+        /// The Subtask's Title, when the change is to a Subtask of `task`.
         subtask: Option<String>,
     },
     /// `tasks lists rm` of a List with Tasks, without `--force`.
@@ -173,21 +175,21 @@ impl Error {
             Error::NoLists => t("error.no_lists", &[]),
             Error::ScopeRequired {
                 action,
-                series,
+                task,
                 subtask,
             } => {
                 let question = match (action, subtask) {
-                    (ScopeAction::Edit, None) => t("scope.edit_task", &[("series", series)]),
+                    (ScopeAction::Edit, None) => t("scope.edit_task", &[("task", task)]),
                     (ScopeAction::Edit, Some(subtask)) => t(
                         "scope.edit_subtask",
-                        &[("series", series), ("subtask", subtask)],
+                        &[("task", task), ("subtask", subtask)],
                     ),
-                    (ScopeAction::Delete, None) => t("scope.delete_task", &[("series", series)]),
+                    (ScopeAction::Delete, None) => t("scope.delete_task", &[("task", task)]),
                     (ScopeAction::Delete, Some(subtask)) => t(
                         "scope.delete_subtask",
-                        &[("series", series), ("subtask", subtask)],
+                        &[("task", task), ("subtask", subtask)],
                     ),
-                    (ScopeAction::AddSubtask, _) => t("scope.add_subtask", &[("series", series)]),
+                    (ScopeAction::AddSubtask, _) => t("scope.add_subtask", &[("task", task)]),
                 };
                 // Deleting just this Occurrence of a recurring Task skips to the next one.
                 let this = if *action == ScopeAction::Delete && subtask.is_none() {
@@ -200,10 +202,9 @@ impl Error {
                     t("scope.future", &[])
                 )
             }
-            Error::ListNotEmpty { name, count } => t(
-                "error.list_not_empty",
-                &[("name", name), ("count", &count.to_string())],
-            ),
+            Error::ListNotEmpty { name, count } => {
+                language.plural("error.list_not_empty", *count, &[("name", name)])
+            }
             Error::SomeFailed { failed, total } => t(
                 "error.some_failed",
                 &[
@@ -295,6 +296,30 @@ mod tests {
             "Diese Liste gibt es nicht mehr"
         );
         assert_eq!(error.message(Language::En), "That List no longer exists");
+    }
+
+    #[test]
+    fn every_server_error_code_has_a_message() {
+        let codes = include_str!("../../src/lib/domain/error-codes.ts");
+        let start = codes
+            .find("API_ERROR_CODES = [")
+            .expect("the list of codes");
+        let list = &codes[start..codes[start..].find("] as const").unwrap() + start];
+        let codes: Vec<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with('\''))
+            .map(|line| line.trim_end_matches(',').trim_matches('\''))
+            .collect();
+        assert!(codes.contains(&"task_not_found"), "{codes:?}");
+        for code in codes {
+            // An ambiguous reference is written with its candidates.
+            if code != "ambiguous" {
+                for language in [Language::En, Language::De] {
+                    assert!(language.has(&format!("server_error.{code}")), "{code}");
+                }
+            }
+        }
     }
 
     #[test]
