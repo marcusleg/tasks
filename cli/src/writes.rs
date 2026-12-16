@@ -1,4 +1,4 @@
-//! The writes (ADR 0007): `tasks add`, `edit`, `done`, `reopen`, `rm` and `mv`, and
+//! The writes (ADR 0007): `tasks add`, `edit`, `done`, `reopen`, `rm`, `mv` and `undo`, and
 //! `tasks lists add|rename|rm`, with the app's Occurrence-scope rules (CONTEXT.md → Occurrence).
 //!
 //! A change to an open recurring Task, or to a Subtask of one, needs `--this` or `--future` where
@@ -7,7 +7,8 @@
 //!
 //! `--json` prints the server's answer as it is: a `TaskChanges`, or for `done`, `reopen` and `rm`
 //! an array with one entry per Task, in the order given. The readable output prints every Task the
-//! answer changed, with the cascades labelled.
+//! answer changed, with the cascades labelled, and for a command that handled one Task and got an
+//! `undo` id (ADR 0004), the `tasks undo` that undoes it. The CLI keeps no record of that id.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,6 +19,7 @@ use crate::api::Method;
 use crate::app::App;
 use crate::dates::Viewer;
 use crate::error::{Error, ScopeAction};
+use crate::i18n::Language;
 use crate::reads::{self, DIM, OneTask, Reader, Style, Task, encode, is_not_found};
 
 /// Which Occurrences of a recurring Task a change reaches: `--this` or `--future`.
@@ -97,6 +99,7 @@ pub enum Action {
     Reopen,
     Rm,
     Mv,
+    Undo,
 }
 
 /// `TaskChanges`: what a write changed. `undo` and other fields are ignored.
@@ -326,7 +329,7 @@ pub fn add(app: &mut App, new: NewTask) -> Result<(), Error> {
         target_parent: parent_id,
         known,
     };
-    print_written(app, &reader, written)
+    print_written(app, &reader, written, true)
 }
 
 /// `tasks edit <task>`: Title, description and Priority.
@@ -349,7 +352,12 @@ pub fn edit(app: &mut App, reference: &str, edit: TaskEdit) -> Result<(), Error>
     body.insert("applyTo".into(), json!(applies.as_str()));
     let path = format!("/api/tasks/{}", encode(&family.target.id));
     let answer = reader.send(app, Method::Patch, &path, Some(&Value::Object(body)))?;
-    print_written(app, &reader, Written::new(answer, Action::Edit, &family))
+    print_written(
+        app,
+        &reader,
+        Written::new(answer, Action::Edit, &family),
+        true,
+    )
 }
 
 /// `tasks mv <task>`: to the top of another List, under a parent (as its last Subtask), or out of
@@ -376,7 +384,12 @@ pub fn mv(app: &mut App, reference: &str, destination: Destination) -> Result<()
     };
     let path = format!("/api/tasks/{}/move", encode(&family.target.id));
     let answer = reader.send(app, Method::Post, &path, Some(&body))?;
-    print_written(app, &reader, Written::new(answer, Action::Mv, &family))
+    print_written(
+        app,
+        &reader,
+        Written::new(answer, Action::Mv, &family),
+        true,
+    )
 }
 
 /// `tasks done <task>…`.
@@ -455,7 +468,7 @@ fn each(
         match write(app, &reader, reference) {
             Err(error) if references.len() == 1 && !app.json => return Err(error),
             Ok(written) if app.json => answers.push(written.answer),
-            Ok(written) => print_written(app, &reader, written)?,
+            Ok(written) => print_written(app, &reader, written, references.len() == 1)?,
             Err(error) => {
                 failed += 1;
                 if app.json {
@@ -481,8 +494,15 @@ fn each(
     Ok(())
 }
 
-/// Prints a write's answer: as it is with `--json`, otherwise every Task it changed.
-fn print_written(app: &mut App, reader: &Reader, written: Written) -> Result<(), Error> {
+/// Prints a write's answer: as it is with `--json`, otherwise every Task it changed, and with
+/// `hint` the `tasks undo` that undoes it, if it can be. A command that handled several Tasks
+/// gives no hint: only the latest action can be undone.
+fn print_written(
+    app: &mut App,
+    reader: &Reader,
+    written: Written,
+    hint: bool,
+) -> Result<(), Error> {
     if app.json {
         return app.print_json(&written.answer).map_err(Error::from);
     }
@@ -499,8 +519,73 @@ fn print_written(app: &mut App, reader: &Reader, written: Written) -> Result<(),
         before: known.keys().cloned().collect(),
     };
     fill_short_ids(app, reader, &mut changes, &mut known);
-    let text = render_changes(&changes, &context, &known, &app.viewer(), app.color);
+    let mut text = render_changes(&changes, &context, &known, &app.viewer(), app.color);
+    if let Some(hint) = undo_hint(&written.answer, app.language).filter(|_| hint) {
+        text.push_str(&format!("{hint}\n"));
+    }
     write!(app.out, "{text}").map_err(Error::from)
+}
+
+/// The line that ends the readable output of a command that handled one Task and got an answer
+/// carrying `undo`: completing, deleting, or moving to another List.
+pub fn undo_hint(answer: &Value, language: Language) -> Option<String> {
+    let id = answer.get("undo").and_then(Value::as_str)?;
+    Some(language.t("change.undo_hint", &[("id", id)]))
+}
+
+/// `tasks undo <id>`: puts back the exact state before the action that answered with `id`.
+///
+/// Undoing a completion or a skip deletes the next Occurrence it created, which the answer names
+/// only by id; so the readable output first reads every List's open Tasks, where that one is.
+pub fn undo(app: &mut App, id: &str) -> Result<(), Error> {
+    let reader = Reader::new(app)?;
+    let mut known = HashMap::new();
+    if !app.json {
+        open_tasks(app, &reader, &mut known);
+    }
+    let body = json!({ "undoId": id });
+    let answer = reader
+        .send(app, Method::Post, "/api/undo", Some(&body))
+        .map_err(undo_refusal)?;
+    let written = Written {
+        answer,
+        action: Action::Undo,
+        target: None,
+        target_parent: None,
+        known,
+    };
+    print_written(app, &reader, written, false)
+}
+
+/// An Undo the server refused, by its `code`: `undo_unavailable` (no such record, or one that
+/// can't be read) has nothing to undo; any other 409 means the state has moved on.
+fn undo_refusal(error: Error) -> Error {
+    match error {
+        Error::Api {
+            status,
+            code: Some(code),
+            ..
+        } if code == "undo_unavailable" => Error::NothingToUndo { status },
+        Error::Api {
+            status: 409, code, ..
+        } => Error::UndoConflict(code),
+        error => error,
+    }
+}
+
+/// Adds every List's open Tasks to `known`. A failed read only costs Titles in the output.
+fn open_tasks(app: &mut App, reader: &Reader, known: &mut HashMap<String, Task>) {
+    let Ok((_, lists)) = reader.get::<FirstLists>(app, "/api/lists") else {
+        return;
+    };
+    for list in lists.lists {
+        let path = format!("/api/lists/{}/tasks", encode(&list.id));
+        if let Ok((_, list)) = reader.get::<ListTasks>(app, &path) {
+            for task in &list.tasks {
+                add_known(known, task);
+            }
+        }
+    }
 }
 
 /// Gives each changed Task its short id, which `TaskChanges` lacks: from the Tasks read before
@@ -764,7 +849,6 @@ pub fn lists_rm(app: &mut App, reference: &str, force: bool) -> Result<(), Error
 mod tests {
     use super::*;
     use crate::dates::tests::viewer;
-    use crate::i18n::Language;
 
     fn task(id: &str, title: &str, extra: Value) -> Task {
         let mut json = json!({
@@ -992,6 +1076,50 @@ mod tests {
             render_changes(&changes, &context, &known, &viewer(Language::En), false),
             "b21c  [ ] Party › Cake  !high\n"
         );
+    }
+
+    #[test]
+    fn the_undo_hint_is_for_an_answer_with_an_undo_id() {
+        let answer = json!({ "upserted": [], "deleted": [], "undo": "u1" });
+        assert_eq!(
+            undo_hint(&answer, Language::En).as_deref(),
+            Some("undo: tasks undo u1")
+        );
+        assert_eq!(
+            undo_hint(&answer, Language::De).as_deref(),
+            Some("rückgängig: tasks undo u1")
+        );
+        // A move within a List answers `undo: null`; an edit has no `undo`.
+        assert_eq!(undo_hint(&json!({ "undo": null }), Language::En), None);
+        assert_eq!(undo_hint(&json!({ "upserted": [] }), Language::En), None);
+    }
+
+    #[test]
+    fn undo_refusals_go_by_the_server_s_code() {
+        let api = |status, code: &str| Error::Api {
+            status,
+            code: Some(code.into()),
+            message: None,
+            candidates: Vec::new(),
+        };
+        assert!(matches!(
+            undo_refusal(api(404, "undo_unavailable")),
+            Error::NothingToUndo { status: 404 }
+        ));
+        // A record that can't be read: nothing to undo either.
+        assert!(matches!(
+            undo_refusal(api(409, "undo_unavailable")),
+            Error::NothingToUndo { status: 409 }
+        ));
+        assert!(matches!(
+            undo_refusal(api(409, "undo_list_gone")),
+            Error::UndoConflict(Some(code)) if code == "undo_list_gone"
+        ));
+        // Not an Undo refusal, e.g. a server without /api/undo.
+        assert!(matches!(
+            undo_refusal(api(404, "not_found")),
+            Error::Api { status: 404, .. }
+        ));
     }
 
     #[test]

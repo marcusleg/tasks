@@ -272,6 +272,8 @@ Lists and Tasks are named by their short id (as `tasks lists` and `tasks show` p
 
 Wherever the app would ask which Occurrences of a repeating Task a change applies to, the CLI needs `--this` (this Occurrence only) or `--future` (this and all future ones) instead. Every change prints the Tasks it changed, including those it changed along the way, such as the next Occurrence.
 
+Completing, deleting or moving one Task to another List ends with `undo: tasks undo <id>`, which puts back exactly what that action changed, as the app's Undo does. Only your latest such action can be undone, once.
+
 Output is in your chosen Language, otherwise the one of your locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), with colour only on a terminal.
 
 ### Scripting

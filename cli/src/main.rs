@@ -117,6 +117,9 @@ A repeating Task, or a Subtask of one, needs --this or --future.")]
         tasks: Vec<String>,
     },
     /// Reopen Completed Tasks by the app's Reopen rules, which are not an Undo
+    #[command(
+        after_help = "Reopen has its own rules and may give a one-off Task; Undo puts back the exact previous state."
+    )]
     Reopen {
         /// The Tasks: their short ids
         #[arg(required = true, value_name = "TASK")]
@@ -139,6 +142,14 @@ A repeating Task, or a Subtask of one, needs --this (a Task: skip to the next Oc
         task: String,
         #[command(flatten)]
         to: MoveTarget,
+    },
+    /// Undo a completion, deletion or move to another List, by the id that command printed
+    #[command(
+        after_help = "Undo puts back the exact previous state; Reopen has its own rules and may give a one-off Task."
+    )]
+    Undo {
+        /// What `undo:` named in the command's output, or its answer's `undo` with --json
+        id: String,
     },
 }
 
@@ -309,6 +320,7 @@ fn run(
         Command::Reopen { tasks } => writes::reopen(&mut app, &tasks),
         Command::Rm { tasks, scope } => writes::rm(&mut app, &tasks, scope.apply_to()),
         Command::Mv { task, to } => writes::mv(&mut app, &task, to.into()),
+        Command::Undo { id } => writes::undo(&mut app, &id),
     };
     match result {
         Ok(()) => 0,
