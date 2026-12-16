@@ -76,7 +76,8 @@ export function isPlannedAfterDue(planned: PlannedDate, due: DueDate, timeZone: 
 	return Temporal.PlainDate.compare(viewerDate(planned, timeZone), viewerDate(due, timeZone)) > 0;
 }
 
-function today(viewer: Viewer): Temporal.PlainDate {
+/** The viewer's calendar day now. */
+export function today(viewer: Pick<Viewer, 'now' | 'timeZone'>): Temporal.PlainDate {
 	return viewer.now.toZonedDateTimeISO(viewer.timeZone).toPlainDate();
 }
 

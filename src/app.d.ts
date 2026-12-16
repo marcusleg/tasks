@@ -5,6 +5,8 @@ declare global {
 		interface Error {
 			/** Set for errors a User can run into through the UI; the browser translates it. */
 			code?: import('#lib/domain/error-codes.js').ApiErrorCode;
+			/** With the code `ambiguous`: what the reference could mean (`#lib/server/references`). */
+			candidates?: import('#lib/server/references.js').Candidate[];
 		}
 		interface Locals {
 			/** The signed-in User, set by the `handle` hook. `null` only on public routes. */

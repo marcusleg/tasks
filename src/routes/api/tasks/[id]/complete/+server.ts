@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { notFound, readJson } from '#lib/server/http.js';
+import { resolveTask } from '#lib/server/references.js';
 import { userScope } from '#lib/server/scope.js';
 import { readTimeZone } from '#lib/server/task-input.js';
 import { completeTask, serializeChanges } from '#lib/server/tasks.js';
@@ -17,7 +18,8 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 	const scope = userScope(locals);
 	const timeZone = readTimeZone(await readJson(request));
 
-	const changes = undoable(scope, () => completeTask(scope, params.id, new Date(), timeZone));
+	const id = resolveTask(scope, params.id);
+	const changes = undoable(scope, () => completeTask(scope, id, new Date(), timeZone));
 	if (!changes) notFound('Task', 'task_not_found');
 	return json({ ...serializeChanges(changes), undo: changes.undoId });
 };

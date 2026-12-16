@@ -6,6 +6,7 @@ import {
 	requiredString,
 	withInputErrors
 } from '#lib/server/http.js';
+import { resolveTask } from '#lib/server/references.js';
 import { userScope } from '#lib/server/scope.js';
 import { getTask, moveTask, serializeChanges } from '#lib/server/tasks.js';
 import { undoable } from '#lib/server/undo.js';
@@ -36,12 +37,11 @@ export const POST: RequestHandler = async ({ locals, params, request }) => {
 	}
 
 	// Only a move to another List shows a toast, so only that replaces the User's Undo record.
-	const task = getTask(scope, params.id);
+	const id = resolveTask(scope, params.id, 'task_or_list_not_found');
+	const task = getTask(scope, id);
 	const toAnotherList = task !== undefined && task.listId !== move.listId;
 	const changes = withInputErrors(() =>
-		toAnotherList
-			? undoable(scope, () => moveTask(scope, params.id, move))
-			: moveTask(scope, params.id, move)
+		toAnotherList ? undoable(scope, () => moveTask(scope, id, move)) : moveTask(scope, id, move)
 	);
 	if (!changes) notFound('Task or List', 'task_or_list_not_found');
 	return json({

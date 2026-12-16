@@ -6,10 +6,12 @@ mod api;
 mod app;
 mod commands;
 mod config;
+mod dates;
 mod env;
 mod error;
 mod i18n;
 mod login;
+mod reads;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
@@ -53,6 +55,22 @@ enum Command {
     Logout,
     /// Show your Lists: short id, name, open Tasks
     Lists,
+    /// Show the open Tasks of all Lists, or of the given ones; or one Task in full
+    #[command(after_help = "\
+A List is its name or short id; a Task is its short id (any unique prefix of 4+ characters).
+Hidden Lists are shown like any other. One argument that is no List is looked up as a Task.")]
+    Show {
+        /// Lists to show [default: all], or one Task
+        #[arg(value_name = "LIST|TASK")]
+        refs: Vec<String>,
+        /// Also show Completed Tasks
+        #[arg(long)]
+        completed: bool,
+    },
+    /// Show the open Tasks with a Priority, from all Lists
+    Priority,
+    /// Show what is overdue, planned or due from today to 7 days ahead, by day
+    Agenda,
 }
 
 /// Runs the CLI with `args` (the program name first) and returns its exit code.
@@ -93,6 +111,9 @@ fn run(
         ),
         Command::Logout => commands::logout(&mut app),
         Command::Lists => commands::lists(&mut app),
+        Command::Show { refs, completed } => reads::show(&mut app, &refs, completed),
+        Command::Priority => reads::priority(&mut app),
+        Command::Agenda => reads::agenda(&mut app),
     };
     match result {
         Ok(()) => 0,

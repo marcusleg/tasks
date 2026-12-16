@@ -8,6 +8,7 @@ import {
 	withInputErrors
 } from '#lib/server/http.js';
 import { deleteList, updateList } from '#lib/server/lists.js';
+import { resolveList } from '#lib/server/references.js';
 import { userScope } from '#lib/server/scope.js';
 import type { RequestHandler } from './$types';
 
@@ -31,13 +32,14 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
 		move
 	};
 
-	const list = withInputErrors(() => updateList(scope, params.id, patch));
+	const list = withInputErrors(() => updateList(scope, resolveList(scope, params.id), patch));
 	if (!list) notFound('List', 'list_not_found');
 	return json({ list: serializeList(list) });
 };
 
 /** Deletes a List and all of its Tasks. */
 export const DELETE: RequestHandler = ({ locals, params }) => {
-	if (!deleteList(userScope(locals), params.id)) notFound('List', 'list_not_found');
+	const scope = userScope(locals);
+	if (!deleteList(scope, resolveList(scope, params.id))) notFound('List', 'list_not_found');
 	return new Response(null, { status: 204 });
 };

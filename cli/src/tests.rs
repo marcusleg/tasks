@@ -382,3 +382,209 @@ fn login_refuses_a_name_the_server_wouldn_t_take_before_waiting() {
         "The name of an Access Token must be 1 to 100 characters long.\n"
     );
 }
+
+/// A signed-in machine in Berlin.
+fn machine_in_berlin(lang: &str, url: &str) -> (tempfile::TempDir, Env) {
+    let (dir, _) = machine(lang, Some(url));
+    let env = Env::fake(
+        Os::Other,
+        &[
+            ("TASKS_CONFIG_DIR", dir.path().to_str().unwrap()),
+            ("LANG", lang),
+            ("TZ", "Europe/Berlin"),
+        ],
+    );
+    (dir, env)
+}
+
+fn list_tasks_body(name: &str, tasks: Value) -> String {
+    json!({
+        "list": { "id": format!("{name}-id"), "name": name, "shortId": "3f9a", "visible": false },
+        "tasks": tasks
+    })
+    .to_string()
+}
+
+fn read_task(short_id: &str, title: &str) -> Value {
+    json!({
+        "id": format!("{short_id}-0000"), "shortId": short_id, "title": title, "description": "",
+        "planned": null, "due": { "kind": "date", "date": "2026-12-10" }, "priority": "low",
+        "completedAt": null, "recurrence": null, "subtasks": []
+    })
+}
+
+#[test]
+fn show_reads_every_list_in_the_viewer_s_zone() {
+    let en = vec![CURRENT, ("content-language", "en")];
+    let (url, requests) = fake_server(vec![
+        (200, en.clone(), lists_body()),
+        (
+            200,
+            en.clone(),
+            list_tasks_body("Einkäufe", json!([read_task("c0de", "Milk")])),
+        ),
+        (200, en, list_tasks_body("Arbeit", json!([]))),
+    ]);
+    let (_dir, env) = machine_in_berlin("en_US.UTF-8", &url);
+
+    let result = tasks(env, &["show"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Einkäufe\n\
+         c0de  [ ] Milk  !low  due Tomorrow\n\
+         \n\
+         Arbeit\n\
+         \x20     No open Tasks.\n"
+    );
+    let paths: Vec<String> = requests.iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/api/lists?timeZone=Europe%2FBerlin",
+            "/api/lists/3f9a0000-1111/tasks?timeZone=Europe%2FBerlin",
+            "/api/lists/b21c0000-2222/tasks?timeZone=Europe%2FBerlin",
+        ]
+    );
+}
+
+#[test]
+fn show_names_lists_and_asks_for_completed_ones() {
+    let body = list_tasks_body("Einkäufe", json!([]));
+    let (url, requests) = fake_server(vec![(200, vec![CURRENT], body.clone())]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["show", "Einkäufe", "--completed", "--json"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    let printed: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        printed,
+        json!({ "lists": [serde_json::from_str::<Value>(&body).unwrap()] })
+    );
+    assert_eq!(
+        requests.recv().unwrap().path,
+        "/api/lists/Eink%C3%A4ufe/tasks?completed=true&timeZone=UTC"
+    );
+}
+
+#[test]
+fn show_looks_up_a_task_when_no_list_has_that_name() {
+    let not_found = json!({ "message": "List not found", "code": "list_not_found" }).to_string();
+    let mut task = read_task("c0de", "Milk");
+    task["description"] = json!("Oat, please.");
+    task["parentTitle"] = json!("Groceries run");
+    let (url, requests) = fake_server(vec![
+        (404, vec![CURRENT], not_found),
+        (
+            200,
+            vec![CURRENT, ("content-language", "de")],
+            json!({ "task": task }).to_string(),
+        ),
+    ]);
+    let (_dir, env) = machine_in_berlin("en_US.UTF-8", &url);
+
+    let result = tasks(env, &["show", "c0de"]);
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "c0de  [ ] Groceries run › Milk  !low  fällig Morgen\n\
+         \x20     Oat, please.\n"
+    );
+    let paths: Vec<String> = requests.iter().map(|r| r.path).collect();
+    assert_eq!(paths[1], "/api/tasks/c0de?timeZone=Europe%2FBerlin");
+}
+
+#[test]
+fn show_of_something_that_is_neither_fails() {
+    let not_found = |code: &str| json!({ "message": "Not found", "code": code }).to_string();
+    let (url, _requests) = fake_server(vec![
+        (404, vec![CURRENT], not_found("list_not_found")),
+        (404, vec![CURRENT], not_found("task_not_found")),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["show", "nope", "--json"]);
+
+    assert_eq!(result.code, 1);
+    let printed: Value = serde_json::from_str(&result.err).unwrap();
+    assert_eq!(printed["error"]["code"], "not_found");
+}
+
+#[test]
+fn an_ambiguous_list_exits_1_with_the_candidates() {
+    let ambiguous = json!({
+        "message": "“work” could mean 2 things; use a longer id",
+        "code": "ambiguous",
+        "candidates": [
+            { "id": "3f9a0000-1111", "shortId": "3f9a", "name": "Work" },
+            { "id": "b21c0000-2222", "shortId": "b21c", "name": "work" }
+        ]
+    })
+    .to_string();
+    let (url, _requests) = fake_server(vec![
+        (400, vec![CURRENT], ambiguous.clone()),
+        (400, vec![CURRENT, ("content-language", "de")], ambiguous),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env.clone(), &["show", "work", "--json"]);
+
+    assert_eq!((result.code, result.out.as_str()), (1, ""));
+    let printed: Value = serde_json::from_str(&result.err).unwrap();
+    assert_eq!(printed["error"]["code"], "ambiguous");
+    assert_eq!(printed["error"]["candidates"][1]["shortId"], "b21c");
+
+    let result = tasks(env, &["show", "work"]);
+
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err,
+        "Nicht eindeutig; nimm stattdessen eine dieser IDs:\n  3f9a  Work\n  b21c  work\n"
+    );
+}
+
+#[test]
+fn priority_and_agenda_print_the_server_s_answer() {
+    let priority = json!({ "groups": [
+        { "priority": "high", "tasks": [] },
+        { "priority": "medium", "tasks": [] },
+        { "priority": "low", "tasks": [read_task("c0de", "Milk")] }
+    ]});
+    let agenda = json!({
+        "from": "2026-12-09", "to": "2026-12-16", "overdue": [],
+        "days": [{ "date": "2026-12-10", "tasks": [read_task("c0de", "Milk")] }]
+    });
+    let (url, requests) = fake_server(vec![
+        (200, vec![CURRENT], priority.to_string()),
+        (200, vec![CURRENT], agenda.to_string()),
+        (200, vec![CURRENT], agenda.to_string()),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env.clone(), &["priority", "--json"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.out).unwrap(),
+        priority
+    );
+
+    let result = tasks(env.clone(), &["agenda", "--json"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(serde_json::from_str::<Value>(&result.out).unwrap(), agenda);
+
+    let result = tasks(env, &["agenda"]);
+    assert_eq!(result.out, "Tomorrow\nc0de  [ ] Milk  !low  due Tomorrow\n");
+
+    let paths: Vec<String> = requests.iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/api/priority?timeZone=UTC",
+            "/api/agenda?timeZone=UTC",
+            "/api/agenda?timeZone=UTC"
+        ]
+    );
+}

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::api::{self, Answer, Client, Method};
 use crate::config::{self, Config};
+use crate::dates::Viewer;
 use crate::env::Env;
 use crate::error::Error;
 use crate::i18n::{self, Language};
@@ -49,6 +50,15 @@ impl<'a> App<'a> {
     /// The message `key` in the output's Language.
     pub fn t(&self, key: &str, args: &[(&str, &str)]) -> String {
         self.language.t(key, args)
+    }
+
+    /// The machine's clock and zone, and the output's Language: what readable dates depend on.
+    pub fn viewer(&self) -> Viewer {
+        Viewer {
+            now: self.env.now,
+            zone: self.env.time_zone(),
+            language: self.language,
+        }
     }
 
     pub fn config_dir(&self) -> Result<PathBuf, Error> {

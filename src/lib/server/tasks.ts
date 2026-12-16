@@ -101,6 +101,17 @@ export function getTask(scope: UserScope, id: string): Task | undefined {
 	return row && toTask(row);
 }
 
+/** The User's open Tasks and Subtasks across all Lists, in Custom Order (e.g. for the Agenda). */
+export function getOpenTasks(scope: UserScope): Task[] {
+	return scope.db
+		.select()
+		.from(tasks)
+		.where(owned(scope, isNull(tasks.completedAt)))
+		.orderBy(asc(tasks.position), asc(tasks.id))
+		.all()
+		.map(toTask);
+}
+
 /** The positions of the siblings in (list, parent), to place a new Task among them. */
 function siblingPositions(
 	scope: UserScope,
