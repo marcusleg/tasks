@@ -6,6 +6,7 @@ mod api;
 mod app;
 mod commands;
 mod config;
+mod date_flags;
 mod dates;
 mod env;
 mod error;
@@ -18,11 +19,24 @@ use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use crate::app::App;
+use crate::date_flags::{DateChanges, DateFlags};
 use crate::env::Env;
 use crate::writes::{ApplyTo, Destination, NewTask, Priority, TaskEdit};
+
+/// The date forms, for the `--help` of `add` and `edit`.
+macro_rules! dates_help {
+    () => {
+        "Dates: YYYY-MM-DD, YYYY-MM-DDTHH:mm, \"YYYY-MM-DD HH:mm\", today, tomorrow, mon…sun (the\n\
+         next one after today), +Nd, +Nw, or one of these words with a time (\"fri 9:30\"); none\n\
+         clears a date. Times are 24-hour, in the zone of --tz, TZ or the machine."
+    };
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -35,6 +49,10 @@ struct Cli {
     /// Print JSON instead of text
     #[arg(long, global = true)]
     json: bool,
+
+    /// The time zone of dates and "today" (an IANA name) [default: TZ, or the machine's]
+    #[arg(long, global = true, value_name = "ZONE")]
+    tz: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -74,11 +92,20 @@ Hidden Lists are shown like any other. One argument that is no List is looked up
     },
     /// Show the open Tasks with a Priority, from all Lists
     Priority,
-    /// Show what is overdue, planned or due from today to 7 days ahead, by day
-    Agenda,
+    /// Show what is overdue, planned or due by day: from today to 7 days ahead, or --from to --to
+    Agenda {
+        /// The first day [default: today]
+        #[arg(long, value_name = "DATE")]
+        from: Option<String>,
+        /// The last day, included [default: 7 days after --from]
+        #[arg(long, value_name = "DATE")]
+        to: Option<String>,
+    },
     /// Add a Task (to your first List unless -l), or a Subtask with --parent
-    #[command(after_help = "\
-A Subtask of a repeating Task needs --this or --future.")]
+    #[command(after_help = concat!(
+        "A Subtask of a repeating Task needs --this or --future.\n\n",
+        dates_help!()
+    ))]
     Add {
         /// The new Task's Title
         title: String,
@@ -97,11 +124,16 @@ A Subtask of a repeating Task needs --this or --future.")]
         #[arg(long, value_name = "TEXT|-")]
         description: Option<String>,
         #[command(flatten)]
+        dates: DateArgs,
+        #[command(flatten)]
         scope: ScopeArgs,
     },
-    /// Change a Task's Title, description or Priority
-    #[command(after_help = "\
-A repeating Task, or a Subtask of one, needs --this or --future.")]
+    /// Change a Task's Title, description, Priority, dates or Recurrence
+    #[command(after_help = concat!(
+        "A repeating Task, or a Subtask of one, needs --this or --future, except to change only\n",
+        "--every, which always applies to this and all future Occurrences.\n\n",
+        dates_help!()
+    ))]
     Edit {
         /// The Task: its short id
         task: String,
@@ -200,7 +232,11 @@ impl ScopeArgs {
 }
 
 #[derive(Debug, Args)]
-#[group(required = true, multiple = true)]
+#[group(
+    required = true,
+    multiple = true,
+    args = ["title", "description", "priority", "planned", "due", "every"]
+)]
 struct EditFields {
     /// The new Title
     #[arg(long)]
@@ -211,6 +247,59 @@ struct EditFields {
     /// The new Priority
     #[arg(long, value_enum)]
     priority: Option<Priority>,
+    #[command(flatten)]
+    dates: DateArgs,
+}
+
+/// The dates, Duration and Recurrence of a Task.
+#[derive(Debug, Args)]
+#[group(skip)]
+struct DateArgs {
+    /// The Planned Date (see Dates below)
+    #[arg(long, value_name = "DATE")]
+    planned: Option<String>,
+    /// How long, e.g. 90m or 1h30m; only with a --planned time [default: as it is, or 30m]
+    #[arg(long, value_name = "DURATION", requires = "planned")]
+    duration: Option<String>,
+    /// The Due Date (see Dates below)
+    #[arg(long, value_name = "DATE")]
+    due: Option<String>,
+    /// The Recurrence: day, week, month, year, or every <N>d, <N>w, <N>m, <N>y; none stops it
+    #[arg(long, value_name = "EVERY")]
+    every: Option<String>,
+    /// On these weekdays of a weekly --every, e.g. mon,thu
+    #[arg(long, value_name = "DAYS", requires = "every")]
+    on: Option<String>,
+    /// Count each Occurrence from completion, not from the date
+    #[arg(long, requires = "every")]
+    from_completion: bool,
+    /// Recur until this day, included
+    #[arg(
+        long,
+        value_name = "DATE",
+        requires = "every",
+        conflicts_with = "times"
+    )]
+    until: Option<String>,
+    /// Recur this many times in all
+    #[arg(long, value_name = "N", requires = "every",
+          value_parser = clap::value_parser!(u32).range(1..))]
+    times: Option<u32>,
+}
+
+impl From<DateArgs> for DateFlags {
+    fn from(args: DateArgs) -> Self {
+        DateFlags {
+            planned: args.planned,
+            due: args.due,
+            duration: args.duration,
+            every: args.every,
+            on: args.on,
+            from_completion: args.from_completion,
+            until: args.until,
+            times: args.times,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -237,6 +326,18 @@ impl From<MoveTarget> for Destination {
     }
 }
 
+/// A command to run, its date flags read.
+enum Run {
+    Agenda {
+        from: Option<Date>,
+        to: Option<Date>,
+    },
+    Add(NewTask),
+    Edit(String, TaskEdit),
+    /// A command without date flags, as clap read it.
+    Other(Command),
+}
+
 /// Runs the CLI with `args` (the program name first) and returns its exit code.
 fn run(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
@@ -248,79 +349,119 @@ fn run(
 ) -> u8 {
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
-        Err(error) => {
-            // Help and --version go to stdout with 0; usage errors to stderr with 2.
-            let text = error.render().to_string();
-            let _ = if error.use_stderr() {
-                write!(err, "{text}")
-            } else {
-                write!(out, "{text}")
-            };
-            return error.exit_code().try_into().unwrap_or(2);
-        }
+        Err(error) => return print_parse_error(&error, out, err),
     };
 
-    let mut app = App::new(env, input, out, err, stdout_is_terminal, cli.json);
-    let result = match cli.command {
-        Command::Login {
-            url,
-            name,
-            no_browser,
-        } => login::login(
-            &mut app,
-            login::Options {
-                url,
-                name,
-                no_browser,
-            },
-        ),
-        Command::Logout => commands::logout(&mut app),
-        Command::Lists { command: None } => commands::lists(&mut app),
-        Command::Lists {
-            command: Some(command),
-        } => match command {
-            ListsCommand::Add { name } => writes::lists_add(&mut app, &name),
-            ListsCommand::Rename { list, name } => writes::lists_rename(&mut app, &list, &name),
-            ListsCommand::Rm { list, force } => writes::lists_rm(&mut app, &list, force),
-        },
-        Command::Show { refs, completed } => reads::show(&mut app, &refs, completed),
-        Command::Priority => reads::priority(&mut app),
-        Command::Agenda => reads::agenda(&mut app),
+    let mut env = env;
+    if let Some(name) = &cli.tz {
+        match TimeZone::get(name) {
+            Ok(zone) => env.set_time_zone(zone),
+            Err(_) => {
+                let message =
+                    date_flags::invalid("--tz", name, "an IANA time zone such as Europe/Berlin");
+                return print_parse_error(&usage_error(None, message), out, err);
+            }
+        }
+    }
+    let today = env.today();
+    // The date flags are read against today, which --tz decides, so not by clap.
+    let read_dates = |name: &str, args: DateArgs| -> Result<DateChanges, clap::Error> {
+        DateFlags::from(args)
+            .read(today)
+            .map_err(|message| usage_error(Some(name), message))
+    };
+    let day = |flag: &str, value: Option<String>| -> Result<Option<Date>, clap::Error> {
+        value
+            .map(|value| {
+                date_flags::parse_day(&value, today).ok_or_else(|| {
+                    let message = date_flags::invalid(flag, &value, date_flags::DAY_FORMS);
+                    usage_error(Some("agenda"), message)
+                })
+            })
+            .transpose()
+    };
+    let command = match cli.command {
         Command::Add {
             title,
             list,
             parent,
             description,
+            dates: args,
             scope,
-        } => writes::add(
-            &mut app,
-            NewTask {
+        } => read_dates("add", args).map(|dates| {
+            Run::Add(NewTask {
                 title,
                 list,
                 parent,
                 description,
+                dates,
                 scope: scope.apply_to(),
-            },
-        ),
+            })
+        }),
         Command::Edit {
             task,
             fields,
             scope,
-        } => writes::edit(
-            &mut app,
-            &task,
-            TaskEdit {
-                title: fields.title,
-                description: fields.description,
-                priority: fields.priority,
-                scope: scope.apply_to(),
+        } => read_dates("edit", fields.dates).map(|dates| {
+            Run::Edit(
+                task,
+                TaskEdit {
+                    title: fields.title,
+                    description: fields.description,
+                    priority: fields.priority,
+                    dates,
+                    scope: scope.apply_to(),
+                },
+            )
+        }),
+        Command::Agenda { from, to } => day("--from", from)
+            .and_then(|from| Ok((from, day("--to", to)?)))
+            .map(|(from, to)| Run::Agenda { from, to }),
+        command => Ok(Run::Other(command)),
+    };
+    let command = match command {
+        Ok(command) => command,
+        Err(error) => return print_parse_error(&error, out, err),
+    };
+
+    let mut app = App::new(env, input, out, err, stdout_is_terminal, cli.json);
+    let result = match command {
+        Run::Agenda { from, to } => reads::agenda(&mut app, from, to),
+        Run::Add(new) => writes::add(&mut app, new),
+        Run::Edit(task, edit) => writes::edit(&mut app, &task, edit),
+        Run::Other(command) => match command {
+            Command::Login {
+                url,
+                name,
+                no_browser,
+            } => login::login(
+                &mut app,
+                login::Options {
+                    url,
+                    name,
+                    no_browser,
+                },
+            ),
+            Command::Logout => commands::logout(&mut app),
+            Command::Lists { command: None } => commands::lists(&mut app),
+            Command::Lists {
+                command: Some(command),
+            } => match command {
+                ListsCommand::Add { name } => writes::lists_add(&mut app, &name),
+                ListsCommand::Rename { list, name } => writes::lists_rename(&mut app, &list, &name),
+                ListsCommand::Rm { list, force } => writes::lists_rm(&mut app, &list, force),
             },
-        ),
-        Command::Done { tasks } => writes::done(&mut app, &tasks),
-        Command::Reopen { tasks } => writes::reopen(&mut app, &tasks),
-        Command::Rm { tasks, scope } => writes::rm(&mut app, &tasks, scope.apply_to()),
-        Command::Mv { task, to } => writes::mv(&mut app, &task, to.into()),
-        Command::Undo { id } => writes::undo(&mut app, &id),
+            Command::Show { refs, completed } => reads::show(&mut app, &refs, completed),
+            Command::Priority => reads::priority(&mut app),
+            Command::Agenda { .. } | Command::Add { .. } | Command::Edit { .. } => {
+                unreachable!("read above")
+            }
+            Command::Done { tasks } => writes::done(&mut app, &tasks),
+            Command::Reopen { tasks } => writes::reopen(&mut app, &tasks),
+            Command::Rm { tasks, scope } => writes::rm(&mut app, &tasks, scope.apply_to()),
+            Command::Mv { task, to } => writes::mv(&mut app, &task, to.into()),
+            Command::Undo { id } => writes::undo(&mut app, &id),
+        },
     };
     match result {
         Ok(()) => 0,
@@ -328,6 +469,28 @@ fn run(
             app.report(&error);
             1
         }
+    }
+}
+
+/// Prints what clap says about the arguments: help and --version on stdout with 0, usage errors on
+/// stderr with 2.
+fn print_parse_error(error: &clap::Error, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let text = error.render().to_string();
+    let _ = if error.use_stderr() {
+        write!(err, "{text}")
+    } else {
+        write!(out, "{text}")
+    };
+    error.exit_code().try_into().unwrap_or(2)
+}
+
+/// A usage error clap can't find by itself, of `subcommand` or of `tasks`, as clap writes its own.
+fn usage_error(subcommand: Option<&str>, message: String) -> clap::Error {
+    let mut command = Cli::command();
+    command.build();
+    match subcommand.and_then(|name| command.find_subcommand_mut(name)) {
+        Some(subcommand) => subcommand.error(ErrorKind::ValueValidation, message),
+        None => command.error(ErrorKind::ValueValidation, message),
     }
 }
 

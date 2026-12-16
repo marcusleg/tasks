@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 /// The platforms whose config directory differs.
@@ -22,6 +23,8 @@ pub struct Env {
     pub now: Timestamp,
     /// The machine's zone, unless `TZ` names another.
     system_zone: TimeZone,
+    /// `--tz`, which wins over `TZ` and the machine's zone.
+    flag_zone: Option<TimeZone>,
 }
 
 impl Env {
@@ -37,6 +40,7 @@ impl Env {
             os,
             now: Timestamp::now(),
             system_zone: TimeZone::system(),
+            flag_zone: None,
         }
     }
 
@@ -51,15 +55,29 @@ impl Env {
             os,
             now: "2026-12-09T09:00:00Z".parse().unwrap(),
             system_zone: TimeZone::UTC,
+            flag_zone: None,
         }
     }
 
-    /// The zone dates are read in: `TZ` when it names an IANA zone (`Europe/Berlin`, `:UTC`),
-    /// otherwise the machine's.
+    /// The zone dates are read in: `--tz`, else `TZ` when it names an IANA zone
+    /// (`Europe/Berlin`, `:UTC`), otherwise the machine's.
     pub fn time_zone(&self) -> TimeZone {
+        if let Some(zone) = &self.flag_zone {
+            return zone.clone();
+        }
         self.var("TZ")
             .and_then(|name| TimeZone::get(name.trim_start_matches(':')).ok())
             .unwrap_or_else(|| self.system_zone.clone())
+    }
+
+    /// Reads dates in `zone` (`--tz`) from now on.
+    pub fn set_time_zone(&mut self, zone: TimeZone) {
+        self.flag_zone = Some(zone);
+    }
+
+    /// Today's date in [`Env::time_zone`].
+    pub fn today(&self) -> Date {
+        self.now.to_zoned_datetime(self.time_zone()).date()
     }
 
     /// A variable's value, treating an empty one as unset.

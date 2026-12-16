@@ -17,7 +17,8 @@ use serde_json::{Map, Value, json};
 
 use crate::api::Method;
 use crate::app::App;
-use crate::dates::Viewer;
+use crate::date_flags::DateChanges;
+use crate::dates::{TaskDate, Viewer};
 use crate::error::{Error, ScopeAction};
 use crate::i18n::Language;
 use crate::reads::{self, DIM, OneTask, Reader, Style, Task, encode, is_not_found};
@@ -72,6 +73,7 @@ pub struct NewTask {
     pub list: Option<String>,
     pub parent: Option<String>,
     pub description: Option<String>,
+    pub dates: DateChanges,
     pub scope: Option<ApplyTo>,
 }
 
@@ -80,6 +82,7 @@ pub struct TaskEdit {
     pub title: Option<String>,
     pub description: Option<String>,
     pub priority: Option<Priority>,
+    pub dates: DateChanges,
     pub scope: Option<ApplyTo>,
 }
 
@@ -306,17 +309,18 @@ pub fn add(app: &mut App, new: NewTask) -> Result<(), Error> {
         }
     };
 
-    let mut body = json!({
-        "listId": list_id,
-        "title": new.title,
-        "applyTo": applies.as_str(),
-    });
+    let mut body = Map::new();
+    body.insert("listId".into(), json!(list_id));
+    body.insert("title".into(), json!(new.title));
+    body.insert("applyTo".into(), json!(applies.as_str()));
     if let Some(parent_id) = &parent_id {
-        body["parentId"] = json!(parent_id);
+        body.insert("parentId".into(), json!(parent_id));
     }
     if let Some(description) = description {
-        body["description"] = json!(description);
+        body.insert("description".into(), json!(description));
     }
+    new.dates.write(&mut body, &reader.zone, None);
+    let body = Value::Object(body);
     let answer = reader.send(app, Method::Post, "/api/tasks", Some(&body))?;
     let target = answer
         .pointer("/upserted/0/id")
@@ -332,12 +336,21 @@ pub fn add(app: &mut App, new: NewTask) -> Result<(), Error> {
     print_written(app, &reader, written, true)
 }
 
-/// `tasks edit <task>`: Title, description and Priority.
+/// `tasks edit <task>`: Title, description, Priority, dates and Recurrence. Changing only the
+/// Recurrence needs no scope: it always applies to this and all future Occurrences.
 pub fn edit(app: &mut App, reference: &str, edit: TaskEdit) -> Result<(), Error> {
     let reader = Reader::new(app)?;
     let description = edit.description.map(|d| description(app, d)).transpose()?;
     let family = reader.family(app, reference)?;
-    let applies = apply_to(family.series(), edit.scope, ScopeAction::Edit)?;
+    let fields_change = edit.title.is_some()
+        || description.is_some()
+        || edit.priority.is_some()
+        || edit.dates.changes_dates();
+    let applies = if fields_change {
+        apply_to(family.series(), edit.scope, ScopeAction::Edit)?
+    } else {
+        edit.scope.unwrap_or(ApplyTo::Future)
+    };
 
     let mut body = Map::new();
     if let Some(title) = edit.title {
@@ -349,6 +362,13 @@ pub fn edit(app: &mut App, reference: &str, edit: TaskEdit) -> Result<(), Error>
     if let Some(priority) = edit.priority {
         body.insert("priority".into(), priority.to_json());
     }
+    let duration = match &family.target.planned {
+        Some(TaskDate::Timed {
+            duration_minutes, ..
+        }) => *duration_minutes,
+        _ => None,
+    };
+    edit.dates.write(&mut body, &reader.zone, duration);
     body.insert("applyTo".into(), json!(applies.as_str()));
     let path = format!("/api/tasks/{}", encode(&family.target.id));
     let answer = reader.send(app, Method::Patch, &path, Some(&Value::Object(body)))?;

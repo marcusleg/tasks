@@ -85,7 +85,7 @@
 	"server_error.move_not_allowed": "Die Aufgabe lässt sich nicht mehr dorthin verschieben",
 	"server_error.parent_unavailable": "Die Aufgabe lässt sich dort nicht mehr hinzufügen",
 	"server_error.recurrence_needs_date": "Eine Aufgabe mit Wiederholung braucht ein Datum bei „Geplant“ oder „Fällig“",
-	"server_error.recurrence_not_allowed": "Diese Aufgabe kann sich nicht mehr wiederholen",
+	"server_error.recurrence_not_allowed": "Diese Aufgabe kann sich nicht wiederholen: Sie ist erledigt, oder ihre übergeordnete Aufgabe oder eine ihrer Unteraufgaben wiederholt sich",
 	"server_error.task_not_found": "Diese Aufgabe gibt es nicht mehr",
 	"server_error.task_or_list_not_found": "Die Aufgabe oder die Liste gibt es nicht mehr",
 	"server_error.undo_list_gone": "Die Liste gibt es nicht mehr",

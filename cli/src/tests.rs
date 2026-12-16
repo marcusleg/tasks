@@ -1240,3 +1240,245 @@ fn mv_top_puts_a_subtask_right_after_its_parent_as_the_app_does() {
         Some(json!({ "listId": "3f9a0000-1111", "parentId": null, "after": "3f9a-0000" }))
     );
 }
+
+#[test]
+fn add_with_dates_and_a_recurrence_sends_the_server_s_shapes() {
+    let (url, requests) = fake_server(vec![
+        ok(serde_json::from_str(&lists_body()).unwrap()),
+        answer(
+            "en",
+            201,
+            json!({ "upserted": [changed("77ab", "Standup", json!({}))], "deleted": [] }),
+        ),
+        ok(one_task("77ab", "Standup", json!({}))),
+    ]);
+    // Wednesday 9 December 2026, 10:00 in Berlin.
+    let (_dir, env) = machine_in_berlin("en_US.UTF-8", &url);
+
+    let result = tasks(
+        env,
+        &[
+            "add",
+            "Standup",
+            "--planned",
+            "tomorrow 10:00",
+            "--duration",
+            "1h",
+            "--due",
+            "fri",
+            "--every",
+            "2w",
+            "--on",
+            "thu,mon",
+            "--times",
+            "6",
+        ],
+    );
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    let requests = requests_of(requests);
+    assert_eq!(
+        requests[1].body,
+        Some(json!({
+            "listId": "3f9a0000-1111", "title": "Standup", "applyTo": "future",
+            "planned": { "kind": "timed", "dateTime": "2026-12-10T10:00",
+                         "timeZone": "Europe/Berlin", "durationMinutes": 60 },
+            "due": { "kind": "date", "date": "2026-12-11" },
+            "recurrence": { "frequency": "weekly", "interval": 2, "weekdays": [1, 4],
+                            "end": { "kind": "count", "count": 6 }, "anchor": "schedule" }
+        }))
+    );
+}
+
+#[test]
+fn tz_decides_today_and_the_zone_sent() {
+    let (url, requests) = fake_server(vec![
+        ok(serde_json::from_str(&lists_body()).unwrap()),
+        answer(
+            "en",
+            201,
+            json!({ "upserted": [changed("77ab", "Call", json!({}))], "deleted": [] }),
+        ),
+        ok(one_task("77ab", "Call", json!({}))),
+    ]);
+    // 09:00 UTC on Wednesday is still Tuesday in Honolulu.
+    let (_dir, env) = machine_in_berlin("en_US.UTF-8", &url);
+
+    let result = tasks(
+        env,
+        &[
+            "add",
+            "Call",
+            "--planned",
+            "today 8:00",
+            "--tz",
+            "Pacific/Honolulu",
+        ],
+    );
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    let requests = requests_of(requests);
+    assert_eq!(requests[0].path, "/api/lists?timeZone=Pacific%2FHonolulu");
+    assert_eq!(
+        requests[1].body.as_ref().unwrap()["planned"],
+        json!({ "kind": "timed", "dateTime": "2026-12-08T08:00",
+                "timeZone": "Pacific/Honolulu", "durationMinutes": 30 })
+    );
+}
+
+#[test]
+fn edit_keeps_the_duration_and_clears_a_date_with_none() {
+    let timed = json!({ "planned": { "kind": "timed", "dateTime": "2026-12-09T10:00",
+                                     "timeZone": "Europe/Berlin", "durationMinutes": 45 },
+                        "due": { "kind": "date", "date": "2026-12-10" } });
+    let (url, requests) = fake_server(vec![
+        ok(one_task("3f9a", "Call", timed.clone())),
+        ok(json!({ "upserted": [changed("3f9a", "Call", timed)], "deleted": [] })),
+    ]);
+    let (_dir, env) = machine_in_berlin("en_US.UTF-8", &url);
+
+    let result = tasks(
+        env,
+        &[
+            "edit",
+            "3f9a",
+            "--planned",
+            "2027-01-04 9:00",
+            "--due",
+            "none",
+        ],
+    );
+
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        requests_of(requests)[1].body,
+        Some(json!({
+            "planned": { "kind": "timed", "dateTime": "2027-01-04T09:00",
+                         "timeZone": "Europe/Berlin", "durationMinutes": 45 },
+            "due": null,
+            "applyTo": "future"
+        }))
+    );
+}
+
+#[test]
+fn changing_only_every_needs_no_scope_but_with_other_fields_it_does() {
+    let (url, requests) = fake_server(vec![
+        ok(one_task("3f9a", "Standup", weekly())),
+        ok(json!({ "upserted": [changed("3f9a", "Standup", json!({}))], "deleted": [] })),
+        ok(one_task("3f9a", "Standup", weekly())),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env.clone(), &["edit", "3f9a", "--every", "none"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+
+    let refused = tasks(env, &["edit", "3f9a", "--every", "day", "--due", "fri"]);
+    assert_eq!(refused.code, 1);
+    assert!(
+        refused.err.starts_with("“Standup” repeats."),
+        "{}",
+        refused.err
+    );
+
+    let requests = requests_of(requests);
+    assert_eq!(
+        requests[1].body,
+        Some(json!({ "recurrence": null, "applyTo": "future" }))
+    );
+    assert_eq!(requests.len(), 3);
+}
+
+#[test]
+fn every_on_a_task_without_dates_fails_with_the_server_s_message_translated() {
+    let (url, _requests) = fake_server(vec![
+        answer("de", 200, one_task("3f9a", "Milch", json!({}))),
+        answer(
+            "de",
+            400,
+            json!({ "message": "A recurring Task needs a Planned Date or a Due Date",
+                    "code": "recurrence_needs_date" }),
+        ),
+    ]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(env, &["edit", "3f9a", "--every", "week"]);
+
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err,
+        "Eine Aufgabe mit Wiederholung braucht ein Datum bei „Geplant“ oder „Fällig“\n"
+    );
+}
+
+#[test]
+fn agenda_asks_for_the_range() {
+    let agenda = json!({ "from": "2026-12-14", "to": "2026-12-31", "overdue": [], "days": [] });
+    let (url, requests) = fake_server(vec![ok(agenda.clone()), ok(agenda)]);
+    let (_dir, env) = machine("en_US.UTF-8", Some(&url));
+
+    let result = tasks(
+        env.clone(),
+        &["agenda", "--from", "mon", "--to", "2026-12-31"],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "Nothing planned or due.\n");
+    let result = tasks(env, &["agenda", "--to", "+1w"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+
+    assert_eq!(
+        calls(&requests_of(requests)),
+        [
+            "GET /api/agenda?from=2026-12-14&to=2026-12-31&timeZone=UTC",
+            "GET /api/agenda?to=2026-12-16&timeZone=UTC",
+        ]
+    );
+}
+
+#[test]
+fn date_and_recurrence_usage_errors_exit_2_with_the_accepted_forms() {
+    let (_dir, env) = machine("en_US.UTF-8", None);
+    for args in [
+        vec!["add", "x", "--due", "someday"],
+        vec!["add", "x", "--planned", "tomorrow 25:00"],
+        vec!["add", "x", "--duration", "1h"],
+        vec!["add", "x", "--planned", "fri", "--duration", "1h"],
+        vec!["add", "x", "--planned", "fri 9:00", "--duration", "an hour"],
+        vec!["add", "x", "--due", "fri", "--on", "mon"],
+        vec![
+            "add", "x", "--due", "fri", "--every", "month", "--on", "mon",
+        ],
+        vec!["add", "x", "--due", "fri", "--every", "fortnightly"],
+        vec![
+            "add", "x", "--due", "fri", "--every", "week", "--times", "0",
+        ],
+        vec![
+            "add", "x", "--due", "fri", "--every", "week", "--times", "2", "--until", "+4w",
+        ],
+        vec!["edit", "3f9a", "--every", "none", "--from-completion"],
+        vec!["edit", "3f9a", "--due", "fri", "--tz", "Mars/Olympus"],
+        vec!["agenda", "--from", "today 10:00"],
+        vec!["agenda", "--to", "none"],
+    ] {
+        let result = tasks(env.clone(), &args);
+        assert_eq!(result.code, 2, "{args:?}");
+        assert!(
+            result.err.starts_with("error: "),
+            "{args:?}: {}",
+            result.err
+        );
+    }
+
+    let result = tasks(env.clone(), &["add", "x", "--due", "someday"]);
+    assert!(
+        result
+            .err
+            .contains("today, tomorrow, mon…sun (the next one after today), +Nd, +Nw"),
+        "{}",
+        result.err
+    );
+
+    let help = tasks(env, &["add", "--help"]);
+    assert_eq!(help.code, 0);
+    assert!(help.out.contains("Dates: YYYY-MM-DD"), "{}", help.out);
+}
