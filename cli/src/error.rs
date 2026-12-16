@@ -31,6 +31,30 @@ pub enum Error {
     },
     /// `tasks show <ref>`: neither a List nor a Task.
     NoSuchListOrTask(String),
+    NoSuchTask(String),
+    NoSuchList(String),
+    /// `tasks mv --top` of a Task that has no parent.
+    NotASubtask(String),
+    /// `tasks add` without `-l` for a User who has no List.
+    NoLists,
+    /// A change to an open recurring Task, or a Subtask of one, without `--this` or `--future`.
+    ScopeRequired {
+        action: ScopeAction,
+        series: String,
+        subtask: Option<String>,
+    },
+    /// `tasks lists rm` of a List with Tasks, without `--force`.
+    ListNotEmpty {
+        name: String,
+        count: u64,
+    },
+    /// `done`, `reopen` or `rm` of several Tasks: some failed, each reported already.
+    SomeFailed {
+        failed: usize,
+        total: usize,
+    },
+    /// `--description -`: stdin couldn't be read.
+    Input(String),
     /// `--name` the server wouldn't take.
     InvalidName {
         max: usize,
@@ -68,6 +92,14 @@ impl Error {
             Error::UnexpectedAnswer { .. } => "unexpected_answer",
             Error::Api { code, .. } => code.as_deref().unwrap_or("request_failed"),
             Error::NoSuchListOrTask(_) => "not_found",
+            Error::NoSuchTask(_) => "task_not_found",
+            Error::NoSuchList(_) => "list_not_found",
+            Error::NotASubtask(_) => "not_a_subtask",
+            Error::NoLists => "no_lists",
+            Error::ScopeRequired { .. } => "scope_required",
+            Error::ListNotEmpty { .. } => "list_not_empty",
+            Error::SomeFailed { .. } => "some_failed",
+            Error::Input(_) => "input",
             Error::LoginCancelled => "login_cancelled",
             Error::InvalidName { .. } => "invalid_name",
             Error::LoginTimeout { .. } => "login_timeout",
@@ -126,6 +158,51 @@ impl Error {
             Error::NoSuchListOrTask(reference) => {
                 t("error.no_such_list_or_task", &[("ref", reference)])
             }
+            Error::NoSuchTask(reference) => t("error.no_such_task", &[("ref", reference)]),
+            Error::NoSuchList(reference) => t("error.no_such_list", &[("ref", reference)]),
+            Error::NotASubtask(title) => t("error.not_a_subtask", &[("title", title)]),
+            Error::NoLists => t("error.no_lists", &[]),
+            Error::ScopeRequired {
+                action,
+                series,
+                subtask,
+            } => {
+                let question = match (action, subtask) {
+                    (ScopeAction::Edit, None) => t("scope.edit_task", &[("series", series)]),
+                    (ScopeAction::Edit, Some(subtask)) => t(
+                        "scope.edit_subtask",
+                        &[("series", series), ("subtask", subtask)],
+                    ),
+                    (ScopeAction::Delete, None) => t("scope.delete_task", &[("series", series)]),
+                    (ScopeAction::Delete, Some(subtask)) => t(
+                        "scope.delete_subtask",
+                        &[("series", series), ("subtask", subtask)],
+                    ),
+                    (ScopeAction::AddSubtask, _) => t("scope.add_subtask", &[("series", series)]),
+                };
+                // Deleting just this Occurrence of a recurring Task skips to the next one.
+                let this = if *action == ScopeAction::Delete && subtask.is_none() {
+                    t("scope.this_skip", &[])
+                } else {
+                    t("scope.this", &[])
+                };
+                format!(
+                    "{question}\n  --this    {this}\n  --future  {}",
+                    t("scope.future", &[])
+                )
+            }
+            Error::ListNotEmpty { name, count } => t(
+                "error.list_not_empty",
+                &[("name", name), ("count", &count.to_string())],
+            ),
+            Error::SomeFailed { failed, total } => t(
+                "error.some_failed",
+                &[
+                    ("failed", &failed.to_string()),
+                    ("total", &total.to_string()),
+                ],
+            ),
+            Error::Input(detail) => t("error.input", &[("detail", detail)]),
             Error::LoginCancelled => t("error.login_cancelled", &[]),
             Error::InvalidName { max } => t("error.invalid_name", &[("max", &max.to_string())]),
             Error::LoginTimeout { minutes } => {
@@ -156,6 +233,14 @@ impl Error {
         }
         json
     }
+}
+
+/// What a change that needs `--this` or `--future` would have done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopeAction {
+    Edit,
+    Delete,
+    AddSubtask,
 }
 
 /// One thing an ambiguous reference could mean: a Task (`title`) or a List (`name`).

@@ -1,7 +1,7 @@
 //! What every command shares: where output goes, which Language it is in, and the calls to the
 //! server that keep that Language and warn about version skew.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -15,6 +15,8 @@ use crate::i18n::{self, Language};
 
 pub struct App<'a> {
     pub env: Env,
+    /// stdin: only `--description -` reads it.
+    pub input: &'a mut dyn Read,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
     /// Colour on stdout: only on a terminal, and not with `NO_COLOR`.
@@ -29,6 +31,7 @@ pub struct App<'a> {
 impl<'a> App<'a> {
     pub fn new(
         env: Env,
+        input: &'a mut dyn Read,
         out: &'a mut dyn Write,
         err: &'a mut dyn Write,
         stdout_is_terminal: bool,
@@ -38,6 +41,7 @@ impl<'a> App<'a> {
         let color = stdout_is_terminal && env.var("NO_COLOR").is_none();
         App {
             env,
+            input,
             out,
             err,
             color,
@@ -45,6 +49,17 @@ impl<'a> App<'a> {
             language,
             warned_about_version: false,
         }
+    }
+
+    /// All of stdin, without the line break that ends it.
+    pub fn read_input(&mut self) -> Result<String, Error> {
+        let mut text = String::new();
+        self.input
+            .read_to_string(&mut text)
+            .map_err(|e| Error::Input(e.to_string()))?;
+        let end = text.trim_end_matches(['\n', '\r']).len();
+        text.truncate(end);
+        Ok(text)
     }
 
     /// The message `key` in the output's Language.

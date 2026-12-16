@@ -17,6 +17,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Method {
     Get,
     Post,
+    Patch,
     Delete,
 }
 
@@ -57,7 +58,7 @@ impl Client {
         }
     }
 
-    /// Sends a request to `path` (`/api/…`), with a JSON `body` for a POST.
+    /// Sends a request to `path` (`/api/…`), with a JSON `body` for a POST or PATCH.
     pub fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Answer, Error> {
         let url = format!("{}{path}", self.url);
         let mut headers = vec![("accept", "application/json".to_owned())];
@@ -71,6 +72,8 @@ impl Client {
         let result = match method {
             Method::Get => with_headers(self.agent.get(&url), &headers).call(),
             Method::Post => with_headers(self.agent.post(&url), &headers)
+                .send_json(body.unwrap_or(&Value::Null)),
+            Method::Patch => with_headers(self.agent.patch(&url), &headers)
                 .send_json(body.unwrap_or(&Value::Null)),
             // SvelteKit refuses a DELETE without a content type unless it comes from the app's
             // own origin; a client outside the browser says it speaks JSON.
