@@ -85,7 +85,7 @@
 	"server_error.move_not_allowed": "The Task can’t be moved there any more",
 	"server_error.parent_unavailable": "The Task can’t be added there any more",
 	"server_error.recurrence_needs_date": "A repeating Task needs a Planned Date or a Due Date",
-	"server_error.recurrence_not_allowed": "This Task can’t repeat any more",
+	"server_error.recurrence_not_allowed": "This Task can’t repeat: it’s Completed, or its parent or one of its Subtasks repeats",
 	"server_error.task_not_found": "That Task no longer exists",
 	"server_error.task_or_list_not_found": "The Task or the List no longer exists",
 	"server_error.undo_list_gone": "The List no longer exists",

@@ -264,9 +264,14 @@ An Access Token never expires on its own. To cut off a CLI you no longer have, s
 tasks lists                      # your Lists: short id, name, open Tasks
 tasks show Groceries             # a List's open Tasks, by name or short id
 tasks add "Buy milk" -l Groceries
+tasks add Standup --planned "mon 9:30" --duration 15m --every week --on mon,thu
+tasks edit 3f9a --due fri        # or --due none to clear it
 tasks done 3f9a b21c             # complete Tasks, each on its own
 tasks agenda                     # your dated Tasks by day, Overdue first
+tasks agenda --from mon --to +2w
 ```
+
+Dates are `YYYY-MM-DD`, `YYYY-MM-DDTHH:mm`, `today`, `tomorrow`, `mon`…`sun` (the next one after today), `+3d` or `+2w`, each with an optional 24-hour time (`"fri 9:30"`). They are read in your machine's time zone, or the one `TZ` or `--tz` names, which also decides what "today" is.
 
 Lists and Tasks are named by their short id (as `tasks lists` and `tasks show` print it) or any longer prefix of their id; Lists also by name. `tasks --help` and `tasks <command> --help` list the rest.
 

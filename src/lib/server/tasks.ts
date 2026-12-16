@@ -142,12 +142,18 @@ export interface NewTask {
 	planned?: PlannedDate;
 	due?: DueDate;
 	priority?: Priority | null;
+	/**
+	 * Starts a series right away, by the same rules as setting it with {@link updateTask}: the Task
+	 * needs a date, and a Subtask of a recurring Task can't repeat.
+	 */
+	recurrence?: RecurrenceRule | null;
 }
 
 /**
  * Creates a Task at the top of its List's Custom Order, or a Subtask at the bottom of its parent's
  * Subtasks. The parent must be an open top-level Task (see `nestingError`).
- * Returns `undefined` when the List or parent isn't the User's. Throws `InvalidInputError`.
+ * Returns `undefined` when the List or parent isn't the User's. Throws `InvalidInputError`, and
+ * then creates nothing.
  *
  * A Subtask of a recurring Task is added to This Occurrence only (`applyTo` "occurrence") or to
  * this and all future ones (the default; see {@link updateTask}).
@@ -186,7 +192,9 @@ export function createTask(
 			})
 			.returning()
 			.get();
-		const task = toTask(row);
+		const task = input.recurrence
+			? withRecurrence(scope, toTask(row), input.recurrence)
+			: toTask(row);
 		return changeSet([task, ...change.added(task)]);
 	});
 }
@@ -328,6 +336,18 @@ function templateColumns(
 		Object.assign(columns, recurrenceColumn(rule));
 	}
 	return columns;
+}
+
+/** A Task just inserted, given its first Recurrence. Call it inside the creating transaction. */
+function withRecurrence(scope: UserScope, task: Task, recurrence: RecurrenceRule): Task {
+	return toTask(
+		scope.db
+			.update(tasks)
+			.set(recurrenceColumns(scope, task, { recurrence }))
+			.where(owned(scope, eq(tasks.id, task.id)))
+			.returning()
+			.get()
+	);
 }
 
 const COMPLETED_CANT_START_RECURRENCE =

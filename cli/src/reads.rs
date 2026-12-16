@@ -2,6 +2,7 @@
 //! server's answers; the readable output writes one line per Task: short id, checkbox, Title,
 //! then Priority, Planned Date, Due Date and ↻ for a Recurrence, when set.
 
+use jiff::civil::Date;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -217,10 +218,20 @@ pub fn priority(app: &mut App) -> Result<(), Error> {
     .map_err(Error::from)
 }
 
-/// `tasks agenda`: Overdue, then today and the next 7 days.
-pub fn agenda(app: &mut App) -> Result<(), Error> {
+/// `tasks agenda`: Overdue (when the range starts today or earlier), then each day from `from`
+/// (today) to `to` (7 days after `from`), both included.
+pub fn agenda(app: &mut App, from: Option<Date>, to: Option<Date>) -> Result<(), Error> {
     let reader = Reader::new(app)?;
-    let (json, agenda): (_, Agenda) = reader.get(app, "/api/agenda")?;
+    let range: Vec<String> = [("from", from), ("to", to)]
+        .into_iter()
+        .filter_map(|(name, day)| Some(format!("{name}={}", day?)))
+        .collect();
+    let path = if range.is_empty() {
+        "/api/agenda".to_owned()
+    } else {
+        format!("/api/agenda?{}", range.join("&"))
+    };
+    let (json, agenda): (_, Agenda) = reader.get(app, &path)?;
     if app.json {
         app.print_json(&json)
     } else {
