@@ -1,9 +1,14 @@
 ---
 name: release
-description: Cut a release of Tasks: pick the semantic version from what changed since the last tag, bump it through a PR, tag main, publish the image and the GitHub Release. Use when the user asks to release, cut or ship a version, or bump the version.
+description: Cut a release of Tasks: pick the semantic version from what changed since the last tag, bump it through a PR, tag main, publish the image, the CLI binaries and the GitHub Release. Use when the user asks to release, cut or ship a version, or bump the version.
 ---
 
-A release is a `vX.Y.Z` tag on main. The tag push runs `Build and push image` (`.github/workflows/image.yml`), which refuses a tag that doesn't match `package.json`'s `version` or isn't on main, then publishes `ghcr.io/marcusleg/tasks:X.Y.Z` and `:latest`. The GitHub Release carries the notes.
+A release is a `vX.Y.Z` tag on main. Server and CLI share the version (ADR 0007). The tag push runs two workflows, each refusing a tag that isn't on main or doesn't match its version:
+
+- `Image` (`.github/workflows/image.yml`) checks `package.json` and publishes `ghcr.io/marcusleg/tasks:X.Y.Z` and `:latest`;
+- `CLI` (`.github/workflows/cli.yml`) checks `cli/Cargo.toml`, builds `tasks` for Linux x86_64 and aarch64 (musl) and macOS aarch64, and attaches the archives and `tasks-X.Y.Z-sha256sums.txt` to the tag's GitHub Release, creating it as a draft.
+
+The GitHub Release carries the notes and the binaries.
 
 ## Versioning
 
@@ -11,11 +16,11 @@ The **contract** is what a self-hoster or a User relies on across upgrades: the 
 
 - **Major**: upgrading needs action from the self-hoster or breaks something they rely on: an environment variable renamed, removed or newly required; a changed port or volume; a migration that drops data or needs a manual step; Calendar Link URLs that stop working; a feature removed.
 - **Minor**: new features, a new Language, a new optional environment variable, and **any new migration** in `drizzle/`. Rolling back an image across a patch is then always safe; across a minor it may not be.
-- **Patch**: everything else that reaches the image: fixes, dependency updates, performance, wording.
+- **Patch**: everything else that ships: fixes, dependency updates, performance, wording.
 
 While the version is `0.x`, a major change bumps the minor (`0.4.2` → `0.5.0`) and gets upgrade notes; minor and patch apply as above. Moving to `1.0.0` is the user's call; propose it, never pick it.
 
-A release with no change that reaches the image (only docs, tests, CI, agent skills) has nothing to ship: tell the user and stop.
+A change **ships** when it reaches the image or the CLI binary (`cli/`, outside its tests). A new CLI command or flag is a feature, like one in the app. When nothing in the range ships (only docs, tests, CI, agent skills), there is no release: tell the user and stop.
 
 ## 1. Collect the changes
 
@@ -45,6 +50,8 @@ What a self-hoster must do before or after pulling this version, step by step.
 ## Other changes
 
 Image: `ghcr.io/marcusleg/tasks:X.Y.Z`
+
+CLI: `tasks-X.Y.Z-<target>.tar.gz` below, for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`
 ```
 
 Every major-class change needs an entry under _Upgrade notes_. Save the notes to the scratchpad.
@@ -76,14 +83,15 @@ git fetch origin
 git tag -a vX.Y.Z <release commit> -m "Release X.Y.Z"
 git push origin vX.Y.Z
 gh run list --workflow image.yml --branch vX.Y.Z   # then: gh run watch <id> --exit-status
+gh run list --workflow cli.yml --branch vX.Y.Z     # then: gh run watch <id> --exit-status
 ```
 
-Done when the run is green. Then publish the notes:
+Done when both runs are green. The CLI run has left a draft Release with the three archives and the checksums file. Publish it with the notes:
 
 ```sh
-gh release create vX.Y.Z --verify-tag --title "X.Y.Z" --notes-file <notes>
+gh release edit vX.Y.Z --title "X.Y.Z" --notes-file <notes> --draft=false
 ```
 
 Report the release URL to the user.
 
-A failed `Check release tag` means the tag is wrong and no image was published: delete it (`git push origin :refs/tags/vX.Y.Z`, `git tag -d vX.Y.Z`), fix the cause and tag again. A tag whose image was published is permanent: fix forward with a patch release.
+A failed `Check release tag` (in either workflow) means the tag is wrong: neither workflow publishes on a failed check of its own, but the other one may have. If no image was published, delete the tag (`git push origin :refs/tags/vX.Y.Z`, `git tag -d vX.Y.Z`) and any draft Release (`gh release delete vX.Y.Z`), fix the cause and tag again. A tag whose image was published is permanent: fix forward with a patch release. A failed CLI build after the checks can be rerun (`gh run rerun <id> --failed`); the upload replaces assets of the same name.
