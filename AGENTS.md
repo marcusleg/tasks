@@ -8,6 +8,10 @@ Every change ends as an open pull request against `main`, without waiting to be 
 
 When a change alters what the README screenshots show, run `npm run screenshots` before the PR and commit the images of the views it touched (desktop, mobile). Leave the others as they are: the sample data is dated relative to today, so every run redraws their date chips too.
 
+## Dependency updates
+
+Before changing a dependency's version or reviewing a Dependabot PR, read `docs/agents/dependency-updates.md`: the packages that only move together, and what an upgrade must pass.
+
 ## Agent skills
 
 ### Issue tracker

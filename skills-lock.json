@@ -21,6 +21,12 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "declaude": {
+      "computedHash": "8d081bd0c450b78607de12f3be2d0e2794c16b6b71a76dce69b16c49dcf71438",
+      "skillPath": "skills/declaude/SKILL.md",
+      "source": "marcusleg/skills",
+      "sourceType": "github"
+    },
     "diagnosing-bugs": {
       "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
       "computedHash": "87c78ae966e591f9ceb177789cc5cc9de69277cd26679ffd36ca5300f430d513",
@@ -33,6 +39,12 @@
       "computedHash": "0309daaa3e5520b6a1d9c8496bb20284c478748148910730294311ee5690e364",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "foreman": {
+      "computedHash": "a383960a7b3b349db87229a37b0553fb127bbd77fc9b88785628bdea7a82f029",
+      "skillPath": "skills/foreman/SKILL.md",
+      "source": "marcusleg/skills",
       "sourceType": "github"
     },
     "grill-me": {
@@ -110,6 +122,24 @@
       "computedHash": "b8a9784599cae6ee8fcb214ae02ed857a1b36503ea1bc82bbe9fd8c149a87aaf",
       "skillPath": "skills/engineering/retro/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "review-and-merge-major-updates": {
+      "computedHash": "51130039de70fc1b95dc327cbea9bb63d1794f9d436ea6e39d1a9281c0a01de8",
+      "skillPath": "skills/review-and-merge-major-updates/SKILL.md",
+      "source": "marcusleg/skills",
+      "sourceType": "github"
+    },
+    "review-loop-and-merge": {
+      "computedHash": "4fea0e2d8a637ca0c3dd4b012f28545d2d7c01200de64aa9195e8bb6b10619c5",
+      "skillPath": "skills/review-loop-and-merge/SKILL.md",
+      "source": "marcusleg/skills",
+      "sourceType": "github"
+    },
+    "setup-agents-md": {
+      "computedHash": "faf03de27901197d1a25d49f5d62a350f5caf796ad97ae7d9650e2085a953c6d",
+      "skillPath": "skills/setup-agents-md/SKILL.md",
+      "source": "marcusleg/skills",
       "sourceType": "github"
     },
     "setup-matt-pocock-skills": {
