@@ -27,7 +27,7 @@ default=$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.na
 git fetch --quiet origin "$default"
 git worktree add --quiet --detach "$worktree" "origin/$default"
 
-task="/mattpocock-skills:triage #$issue When you need the user, write your question here, run hc send $foreman \"human attention needed $slug: <what you need, in a few words>\" and end your turn."
+task="/triage #$issue When you need the user, write your question here, run hc send $foreman \"human attention needed $slug: <what you need, in a few words>\" and end your turn."
 args=$(jq -nc --arg name "#$issue triage" --arg folder "$worktree" --arg task "$task" \
   '{name: $name, folder: $folder, tab: "errand", task: $task, focus: false,
     argv: ["claude", "--model", "opus", "--effort", "high", "--permission-mode", "auto"]}')

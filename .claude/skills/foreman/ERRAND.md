@@ -30,9 +30,9 @@ whatever it created in place.
    - `<title>`: a few words naming the task, such as `#941 triage`.
    - `<model>`: the one the user names, otherwise `opus`.
    - `<task>`: the user's request, complete on its own: a slash command such
-     as `/mattpocock-skills:triage #941`, or a sentence carrying every issue,
-     PR and link the request mentions. Then, so the errand reaches the user
-     through the attention list ([`ATTENTION.md`](ATTENTION.md)), append:
+     as `/triage #941`, or a sentence carrying every issue, PR and link the
+     request mentions. Then, so the errand reaches the user through the
+     attention list ([`ATTENTION.md`](ATTENTION.md)), append:
      `When you need the user, write your question here, run hc send $HC_TERMINAL_ID "human attention needed <slug>: <what you need, in a few words>" and end your turn.`,
      with this session's `$HC_TERMINAL_ID` filled in.
 
@@ -52,8 +52,8 @@ space name, model and terminal ID.
 
 Clicking an issue awaiting triage runs [`herdr/triage.sh`](herdr/triage.sh),
 which starts its triage errand as above, with slug `triage-<n>`, title
-`#<n> triage`, task `/mattpocock-skills:triage #<n>` and the issue beside
-it. The foreman is not involved.
+`#<n> triage`, task `/triage #<n>` and the issue beside it. The foreman is
+not involved.
 
 Cleaning up an errand sends `clean up <slug>`: clean up that errand as below.
 

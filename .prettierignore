@@ -6,3 +6,5 @@ package-lock.json
 /drizzle/
 /.claude/
 /cli/target/
+/.agents/
+skills-lock.json
