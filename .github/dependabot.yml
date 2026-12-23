@@ -2,7 +2,7 @@ version: 2
 
 # Minor and patch updates are merged automatically once CI passes
 # (.github/workflows/dependabot-auto-merge.yml). Majors stay open for the
-# dependabot-major-updates skill (.claude/skills/dependabot-major-updates).
+# review-and-merge-major-updates skill (docs/agents/dependency-updates.md).
 
 updates:
   - package-ecosystem: npm
