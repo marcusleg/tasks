@@ -6,9 +6,8 @@ and the PR's state as you found them: your only write is the verdict comment.
 
 ## Each review
 
-1. Run `/mattpocock-skills:code-review` with the default branch's merge-base
-   as the fixed point. The spec is the issue the PR body closes, else the PR
-   body itself.
+1. Run `/code-review` with the default branch's merge-base as the fixed
+   point. The spec is the issue the PR body closes, else the PR body itself.
 2. Read the PR body and its comments, including the author's answers to
    earlier findings. A finding the author answered convincingly is settled.
 3. Post one PR comment: `gh pr comment <pr> --body-file <file>`. It lists each
