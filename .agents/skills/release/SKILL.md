@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a release of Tasks: pick the semantic version from what changed since the last tag, bump it through a PR, tag main, publish the image, the CLI binaries and the GitHub Release. Use when the user asks to release, cut or ship a version, or bump the version.
+description: "Cut a release of Tasks: pick the semantic version from what changed since the last tag, bump it through a PR, tag main, publish the image, the CLI binaries and the GitHub Release. Use when the user asks to release, cut or ship a version, or bump the version."
 ---
 
 A release is a `vX.Y.Z` tag on main. Server and CLI share the version (ADR 0007). The tag push runs two workflows, each refusing a tag that isn't on main or doesn't match its version:
