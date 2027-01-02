@@ -121,7 +121,7 @@ export const api = {
 	updateTask: (id: string, patch: TaskPatch, applyTo?: ApplyTo) =>
 		request<TaskChanges>('PATCH', task(id), { ...patch, applyTo }),
 	/**
-	 * `timeZone` is the browser's, for completion-anchored Recurrences. `undo` is for
+	 * `timeZone` is the browser's, to find the next Occurrence. `undo` is for
 	 * {@link api.undo}.
 	 */
 	completeTask: (id: string, timeZone: string) =>
@@ -134,7 +134,7 @@ export const api = {
 		request<TaskChanges>('POST', resolve('/api/tasks/[id]/reopen', { id }), {}),
 	/**
 	 * `undo` is for {@link api.undo}. `applyTo` "occurrence" skips a recurring Task's current
-	 * Occurrence; `timeZone` is the browser's, for completion-anchored Recurrences.
+	 * Occurrence; `timeZone` is the browser's, to find the next Occurrence.
 	 */
 	deleteTask: (id: string, options: { applyTo?: ApplyTo; timeZone?: string } = {}) => {
 		const query = new URLSearchParams();

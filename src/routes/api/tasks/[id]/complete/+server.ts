@@ -11,8 +11,8 @@ import type { RequestHandler } from './$types';
  * Marks a Task Completed: `{ timeZone? }` → `TaskChanges & { undo }`, including the next Occurrence
  * of a recurring Task. `undo` is what `POST /api/undo` takes to put back exactly the state before
  * (unlike Reopen, which follows its own rules); it is `null` if completing changed nothing.
- * `timeZone` is the browser's IANA zone; completion-anchored Recurrences of a
- * date-only Task count from the completion date there (see `completeTask`).
+ * `timeZone` is the browser's IANA zone; for a date-only recurring Task, the completion date there
+ * decides the next Occurrence (see `completeTask`).
  */
 export const POST: RequestHandler = async ({ locals, params, request }) => {
 	const scope = userScope(locals);

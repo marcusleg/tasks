@@ -420,8 +420,9 @@ function applyCompletionChanges(scope: UserScope, changes: CompletionChange<Date
  *
  * Completing an Occurrence of a recurring Task also creates the next Occurrence (see
  * {@link createNextOccurrence}); a recurring Subtask closed by its parent's cascade gets none.
- * `timeZone` is the completing browser's zone: completion-anchored Recurrences read the completion
- * date of a date-only Task in it (a timed one is read in its own zone). Without it, the driving
+ * `timeZone` is the completing browser's zone: the completion date of a date-only Task is read in
+ * it, to skip missed Occurrences and for completion-anchored Recurrences (a timed one is read in
+ * its own zone). Without it, the driving
  * date's zone is used, or UTC for a date-only one.
  */
 export function completeTask(
@@ -468,7 +469,8 @@ function completionInstant(task: Task, now: Date, timeZone: string | undefined) 
  * Priority, and its dates stepped from the template's. So an Occurrence changed with "This
  * Occurrence" only doesn't pass the change on. Its Subtasks come from the template's Subtasks, or
  * are copies of the previous Occurrence's; either way open, with their dates shifted by the same
- * number of days as the Occurrence's own step. Returns the created Tasks.
+ * number of days as the Occurrence's own step. Occurrences that have passed at `now` are skipped
+ * (see `nextOccurrence`). Returns the created Tasks.
  *
  * `generatedFromTaskId` is the Occurrence whose completion created it (#16), `null` for a skip.
  */
@@ -510,7 +512,7 @@ function createNextOccurrence(
 		due: step.due,
 		completedAt: null,
 		completedByCascade: false,
-		occurrencesSoFar: previous.occurrencesSoFar + 1,
+		occurrencesSoFar: step.occurrencesSoFar,
 		generatedFromTaskId,
 		changedSinceGenerated: false,
 		seriesTemplate: null

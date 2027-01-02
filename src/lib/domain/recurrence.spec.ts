@@ -386,6 +386,77 @@ describe('next Occurrence', () => {
 		});
 	});
 
+	describe('completed late', () => {
+		const weekly = { frequency: 'weekly' };
+		const late = (completedAt: string) => ({ completedAt: `${completedAt}[Europe/Berlin]` });
+
+		it.each([
+			['on time', '2026-11-04T10:00', '2026-11-11'],
+			['early', '2026-11-01T10:00', '2026-11-11'],
+			['before the next one', '2026-11-10T23:59', '2026-11-11'],
+			['on the day of the next one', '2026-11-11T00:00', '2026-11-18'],
+			['four weeks later', '2026-12-04T10:00', '2026-12-09']
+		])('weekly, %s: the next date after the completion day', (_, completedAt, expected) => {
+			const next = stepOnce({ planned: day('2026-11-04'), due: null }, weekly, late(completedAt));
+
+			expect(next).toEqual({ planned: day(expected), due: null });
+		});
+
+		it('keeps to the interval and the weekdays of the rule', () => {
+			const rule = { frequency: 'weekly', interval: 2, weekdays: [1, 4] };
+			const current = { planned: day('2026-11-02'), due: null };
+
+			// On from Nov 2 and 5: Nov 16 and 19, Nov 30 and Dec 3.
+			expect(stepOnce(current, rule, late('2026-11-20T10:00'))?.planned).toEqual(day('2026-11-30'));
+			expect(stepOnce(current, rule, late('2026-11-30T10:00'))?.planned).toEqual(day('2026-12-03'));
+		});
+
+		it('returns to the month day after skipping a short month', () => {
+			const next = stepOnce(
+				{ planned: day('2027-01-31'), due: null },
+				{ frequency: 'monthly', monthDay: 31 },
+				late('2027-03-05T10:00')
+			);
+
+			expect(next?.planned).toEqual(day('2027-03-31'));
+		});
+
+		it('keeps a timed Occurrence later on the completion day, read in its own zone', () => {
+			const current = { planned: timed('2026-11-02T18:00', 'America/New_York'), due: null };
+			const daily = { frequency: 'daily' };
+
+			// 18:00 in New York is midnight in Berlin.
+			expect(stepOnce(current, daily, late('2026-11-05T23:59'))?.planned).toEqual(
+				timed('2026-11-05T18:00', 'America/New_York')
+			);
+			expect(stepOnce(current, daily, late('2026-11-06T00:00'))?.planned).toEqual(
+				timed('2026-11-06T18:00', 'America/New_York')
+			);
+		});
+
+		it('keeps an Occurrence that is still due, though its Planned Date has passed', () => {
+			const next = stepOnce(
+				{ planned: day('2026-11-01'), due: day('2026-11-28') },
+				{ frequency: 'monthly', monthDay: 1 },
+				late('2026-12-02T10:00')
+			);
+
+			expect(next).toEqual({ planned: day('2026-12-01'), due: day('2026-12-28') });
+		});
+
+		it('counts skipped Occurrences towards the end', () => {
+			const current = { planned: day('2026-11-04'), due: null };
+			const times = (count: number) => ({ ...weekly, end: { kind: 'count', count } });
+			const until = (date: string) => ({ ...weekly, end: { kind: 'until', date } });
+			const completed = late('2026-11-20T10:00');
+
+			expect(stepOnce(current, times(4), completed)?.planned).toEqual(day('2026-11-25'));
+			expect(stepOnce(current, times(3), completed)).toBeNull();
+			expect(stepOnce(current, until('2026-11-25'), completed)?.planned).toEqual(day('2026-11-25'));
+			expect(stepOnce(current, until('2026-11-24'), completed)).toBeNull();
+		});
+	});
+
 	describe('end conditions', () => {
 		it('never ends with an open end', () => {
 			const next = stepOnce(

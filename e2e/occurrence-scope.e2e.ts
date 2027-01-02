@@ -50,12 +50,12 @@ const plannedDateInput = (page: Page): Locator =>
 const titleInput = (page: Page): Locator =>
 	detailPanel(page).getByRole('textbox', { name: 'Title' });
 
-/** "Water plants", planned on Wednesday 10 Mar 2027, weekly. */
+/** "Water plants", planned on Wednesday 10 Mar 2038, weekly. */
 async function weeklyTask(page: Page, title = 'Water plants'): Promise<void> {
 	await addTask(page, title);
 	await openTask(page, title);
 	await saved(page, async () => {
-		await plannedDateInput(page).fill('2027-03-10');
+		await plannedDateInput(page).fill('2038-03-10');
 		await plannedDateInput(page).blur();
 	});
 	await saved(page, () =>
@@ -74,7 +74,7 @@ test('moving This Occurrence keeps the next one on the rule’s weekday', async 
 	await weeklyTask(page);
 	await openTask(page, 'Water plants');
 
-	await plannedDateInput(page).fill('2027-03-11');
+	await plannedDateInput(page).fill('2038-03-11');
 	await plannedDateInput(page).blur();
 	await expect(editPrompt(page)).toBeVisible();
 	await saved(page, () =>
@@ -85,14 +85,14 @@ test('moving This Occurrence keeps the next one on the rule’s weekday', async 
 		'Date changes apply to this occurrence only.'
 	);
 	await closePanel(page);
-	await expect(openRow(page, 'Water plants')).toContainText('11 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('11 Mar 2038');
 
 	await complete(page, 'Water plants');
 
 	// Wednesday again, a week after the series' 10 March.
-	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2038');
 	await page.reload();
-	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2038');
 });
 
 test('a Title changed for this and all future Occurrences carries on', async ({ page }) => {
@@ -118,7 +118,7 @@ test('a Title changed for this and all future Occurrences carries on', async ({ 
 	await complete(page, 'Water all plants');
 
 	await expect(openTitles(page, LIST)).toHaveText(['Water all plants']);
-	await expect(openRow(page, 'Water all plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water all plants')).toContainText('17 Mar 2038');
 	await expect(
 		openRow(page, 'Water all plants').getByRole('button', { name: 'Priority: High' })
 	).toBeVisible();
@@ -141,13 +141,13 @@ test('cancelling the question puts the date back', async ({ page }) => {
 	await weeklyTask(page);
 	await openTask(page, 'Water plants');
 
-	await plannedDateInput(page).fill('2027-03-12');
+	await plannedDateInput(page).fill('2038-03-12');
 	await plannedDateInput(page).blur();
 	await editPrompt(page).getByRole('button', { name: 'Cancel' }).click();
 
-	await expect(plannedDateInput(page)).toHaveValue('2027-03-10');
+	await expect(plannedDateInput(page)).toHaveValue('2038-03-10');
 	await closePanel(page);
-	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2038');
 });
 
 test('cancelling the question puts the Priority back', async ({ page }) => {
@@ -198,10 +198,10 @@ test('deleting This Occurrence skips to the next one', async ({ page }) => {
 
 	await expect(detailPanel(page)).toBeHidden();
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2038');
 	await expect(column(page, LIST).getByText(/Completed \(/)).toHaveCount(0);
 	await page.reload();
-	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2038');
 	await expect(
 		column(page, LIST)
 			.getByRole('list', { name: 'Subtasks of Water plants', exact: true })
@@ -232,7 +232,7 @@ test('a Task that doesn’t repeat is never asked about', async ({ page }) => {
 		await titleInput(page).press('Enter');
 	});
 	await saved(page, async () => {
-		await plannedDateInput(page).fill('2027-03-11');
+		await plannedDateInput(page).fill('2038-03-11');
 		await plannedDateInput(page).blur();
 	});
 	await expect(editPrompt(page)).toBeHidden();
@@ -251,21 +251,21 @@ test('Undo after deleting This Occurrence brings it back instead of the next one
 	await saved(page, () =>
 		deletePrompt(page).getByRole('button', { name: 'This occurrence' }).click()
 	);
-	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2038');
 
 	const undo = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/undo');
 	await undoButton(page).click();
 	expect((await undo).ok()).toBe(true);
 
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2038');
 	await page.reload();
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2038');
 
 	// The series counts on from the restored Occurrence: completing it brings 17 March.
 	await complete(page, 'Water plants');
-	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2038');
 });
 
 test('Undo after deleting this and all future Occurrences restores the series', async ({
@@ -281,10 +281,10 @@ test('Undo after deleting this and all future Occurrences restores the series', 
 
 	await saved(page, () => undoButton(page).click());
 
-	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2038');
 	await expect(
 		openRow(page, 'Water plants').getByRole('img', { name: 'Repeats weekly' })
 	).toBeVisible();
 	await page.reload();
-	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2038');
 });

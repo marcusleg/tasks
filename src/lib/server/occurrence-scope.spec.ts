@@ -3,7 +3,7 @@
  * through the data layer: what the current Occurrence becomes, and what the next one is generated
  * from.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	dateOnly,
 	serializeDueDate,
@@ -26,6 +26,15 @@ import {
 	updateTask
 } from './tasks';
 import { createTestDb, insertUser } from './testing/index';
+
+beforeEach(() => {
+	// Completing late skips missed Occurrences, so "now" has to be before the next ones.
+	vi.useFakeTimers({ now: new Date('2026-11-03T10:00:00Z'), toFake: ['Date'] });
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 function setUp() {
 	const db = createTestDb();
@@ -455,6 +464,17 @@ describe('deleting This Occurrence (skip)', () => {
 		expect(all.filter((t) => t.parentId === next.id).map((t) => t.title)).toEqual(['Fern']);
 		expect(changes.deleted).toContain(task.id);
 		expect(changes.upserted.map((t) => t.id)).toContain(next.id);
+	});
+
+	it('skips the Occurrences missed in the meantime too', () => {
+		const { alice, list } = setUp();
+		const task = waterPlants(alice, list.id);
+
+		deleteTask(alice, task.id, 'occurrence', new Date('2026-11-25T10:00:00Z'));
+
+		const [next] = getListTasks(alice, list.id);
+		expect(planned(next)).toEqual({ kind: 'date', date: '2026-11-30' });
+		expect(next.occurrencesSoFar).toBe(5);
 	});
 
 	it('generates the next Occurrence from the template', () => {

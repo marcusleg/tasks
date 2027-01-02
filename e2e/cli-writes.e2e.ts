@@ -161,7 +161,7 @@ test('done a b c with one unknown reference completes the other two and exits 1'
 const openList = (page: Page): Locator =>
 	column(page, 'My Tasks').getByRole('list', { name: 'Open tasks' });
 
-/** Makes `title` in the app: planned on Wednesday 10 Mar 2027, weekly. */
+/** Makes `title` in the app: planned on Wednesday 10 Mar 2038, weekly. */
 async function weeklyTaskInTheApp(page: Page, title: string): Promise<void> {
 	await addTask(page, title);
 	await openList(page).getByRole('button', { name: title, exact: true }).click();
@@ -169,7 +169,7 @@ async function weeklyTaskInTheApp(page: Page, title: string): Promise<void> {
 		.getByRole('group', { name: 'Planned date' })
 		.getByLabel('Date', { exact: true });
 	await saved(page, async () => {
-		await planned.fill('2027-03-10');
+		await planned.fill('2038-03-10');
 		await planned.blur();
 	});
 	await saved(page, () =>
@@ -208,7 +208,7 @@ test('completing a recurring Task made in the app answers its next Occurrence', 
 
 	expect(next).toMatchObject({
 		title: 'Water plants',
-		planned: { kind: 'date', date: '2027-03-17' }
+		planned: { kind: 'date', date: '2038-03-17' }
 	});
 	expect((await onlyTask(tasks)).id).toBe(next.id);
 });
@@ -234,13 +234,13 @@ test('edit and rm of a recurring Task need --this or --future', async ({ page })
 	// This and all future: the next one has the new Title.
 	await json(tasks, 'edit', second.id, '--title', 'Water all', '--future');
 	const third = await complete(tasks, second);
-	expect(third).toMatchObject({ title: 'Water all', planned: { date: '2027-03-24' } });
+	expect(third).toMatchObject({ title: 'Water all', planned: { date: '2038-03-24' } });
 
 	// Deleting This Occurrence skips to the next.
 	const skipped = await json<Changes>(tasks, 'rm', third.id, '--this');
 	expect(skipped.deleted).toEqual([third.id]);
 	const fourth = skipped.upserted.find((task) => task.id !== third.id);
-	expect(fourth).toMatchObject({ title: 'Water all', planned: { date: '2027-03-31' } });
+	expect(fourth).toMatchObject({ title: 'Water all', planned: { date: '2038-03-31' } });
 
 	// Deleting this and all future ends the series.
 	const ended = await json<Changes>(tasks, 'rm', (fourth as TaskJson).id, '--future');
