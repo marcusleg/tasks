@@ -24,6 +24,15 @@ import { createTestDb, insertUser } from './testing/index';
 const ORIGIN = 'https://tasks.example.com';
 const NOW = Temporal.Instant.from('2026-03-01T10:00:00Z');
 
+beforeEach(() => {
+	// Completing late skips missed Occurrences, so "now" has to be before the next ones.
+	vi.useFakeTimers({ now: new Date('2026-03-02T10:00:00Z'), toFake: ['Date'] });
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
 function setUp() {
 	const db = createTestDb();
 	const alice: UserScope = { db, userId: insertUser(db, 'alice').id };
@@ -252,15 +261,6 @@ describe("buildCalendarLinkFeed in the owner's Language (#79)", () => {
 			for (const uid of uids(feed, childId)) expect(feed).toContain(uid);
 		}
 	});
-});
-
-beforeEach(() => {
-	// Completing late skips missed Occurrences, so "now" has to be before the next ones.
-	vi.useFakeTimers({ now: new Date('2026-03-02T10:00:00Z'), toFake: ['Date'] });
-});
-
-afterEach(() => {
-	vi.useRealTimers();
 });
 
 describe('buildCalendarLinkFeed with recurring Tasks', () => {

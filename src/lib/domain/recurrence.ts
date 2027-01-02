@@ -252,7 +252,7 @@ function stepBase(
 
 /**
  * Whether a date is over at `now`: a timed one from its start on, a date-only one from the start of
- * that day on (in `now`'s zone), so that an Occurrence after `now` is never on the same day.
+ * that day on (in `now`'s zone), so an all-day Occurrence never follows one completed that day.
  */
 function hasPassed(value: TaskDate, now: Temporal.ZonedDateTime): boolean {
 	switch (value.kind) {

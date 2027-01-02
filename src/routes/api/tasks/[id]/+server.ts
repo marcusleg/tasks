@@ -57,8 +57,8 @@ export const PATCH: RequestHandler = async ({ locals, params, request }) => {
 /**
  * Deletes a Task and its Subtasks → `TaskChanges & { undo }`.
  * `undo` is what `POST /api/undo` takes to undo this, skipping an Occurrence included.
- * For a recurring Task, `?applyTo=occurrence` skips to the next Occurrence (counted in the
- * browser's `?timeZone` to find the next Occurrence), and `future` (the default) ends the
+ * For a recurring Task, `?applyTo=occurrence` skips to the next Occurrence (the first that
+ * hasn't passed in the browser's `?timeZone`), and `future` (the default) ends the
  * Recurrence; for a Subtask of one, it says whether future Occurrences keep it.
  */
 export const DELETE: RequestHandler = ({ locals, params, url }) => {
