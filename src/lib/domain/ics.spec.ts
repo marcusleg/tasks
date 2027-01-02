@@ -850,6 +850,36 @@ describe('an Occurrence moved off its Recurrence ("This Occurrence")', () => {
 		);
 	});
 
+	it('is followed by the first Occurrence after it when moved past later ones', () => {
+		const everyWednesday = rule({ frequency: 'weekly', weekdays: [3] });
+		const movedTo = { planned: dateOnly('2026-11-20'), due: unsetDate };
+		const template = { title: 'Water plants', description: '', priority: null };
+		const publish = (recurrence: RecurrenceRule) =>
+			calendarOf(
+				task({
+					id: 'occurrence-1',
+					...movedTo,
+					recurrence: {
+						seriesId: 'series-1',
+						rule: recurrence,
+						occurrencesSoFar: 1,
+						detached: true,
+						template: { ...template, planned: dateOnly('2026-11-04'), due: unsetDate }
+					}
+				})
+			);
+
+		expect(expand(eventByUid(publish(everyWednesday), 'series-1-planned@tasks'), 2)).toEqual([
+			'2026-11-25',
+			'2026-12-02'
+		]);
+		// Nov 11 and 18 count towards the end, so nothing is left of three.
+		const three = publish(rule({ ...everyWednesday, end: { kind: 'count', count: 3 } }));
+		expect(events(three).map((event) => event.getFirstPropertyValue('uid'))).toEqual([
+			'occurrence-1-planned@tasks'
+		]);
+	});
+
 	it('is published alone when it is the last Occurrence', () => {
 		const ics = calendarOf(detached(rule({ ...weekly, end: { kind: 'count', count: 3 } }), 3));
 

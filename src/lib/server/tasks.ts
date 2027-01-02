@@ -422,8 +422,7 @@ function applyCompletionChanges(scope: UserScope, changes: CompletionChange<Date
  * {@link createNextOccurrence}); a recurring Subtask closed by its parent's cascade gets none.
  * `timeZone` is the completing browser's zone: the completion date of a date-only Task is read in
  * it, to skip missed Occurrences and for completion-anchored Recurrences (a timed one is read in
- * its own zone). Without it, the driving
- * date's zone is used, or UTC for a date-only one.
+ * its own zone). Without it, the driving date's zone is used, or UTC for a date-only one.
  */
 export function completeTask(
 	scope: UserScope,
@@ -665,9 +664,10 @@ export interface DeletedTasks extends TaskChangeSet {
  *
  * For the current Occurrence of a recurring Task, `applyTo` "occurrence" skips it: it is deleted
  * and the next Occurrence takes its place (see {@link createNextOccurrence}; no Completed entry,
- * and nothing once the Recurrence has ended). A completion-anchored rule counts from the skip
- * (`now`, read like a completion in `timeZone`). "future" (the default) deletes it, which ends
- * the Recurrence: future Occurrences only exist as projections of the current one.
+ * and nothing once the Recurrence has ended). The skip (`now`, read like a completion in
+ * `timeZone`) is what a completion-anchored rule counts from, and decides which missed Occurrences
+ * a schedule-anchored one passes over. "future" (the default) deletes it, which ends the
+ * Recurrence: future Occurrences only exist as projections of the current one.
  *
  * A Subtask of a recurring Task is deleted from This Occurrence only ("occurrence") or from all
  * future ones too ("future"; see {@link updateTask}).

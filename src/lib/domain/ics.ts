@@ -21,8 +21,8 @@
  * anchored rules as their on-time projection), under the series UIDs, so a calendar replaces the
  * series when an Occurrence is completed. A detached Occurrence (changed by "This Occurrence") is
  * published as one-off events under its Task id, followed by the series from `nextOccurrence` of
- * its template (stepped from an on-time completion for completion-anchored rules), with the
- * template's Title and Description, or alone when the Recurrence has ended.
+ * its template (as if the detached one is completed on time), with the template's Title and
+ * Description, or alone when the Recurrence has ended.
  *
  * Subtasks: the caller lists undated Subtasks in their parent's `undatedSubtasks`, and passes each
  * dated Subtask as a CalendarTask of its own with `parentTitle` set. Completed Tasks and
@@ -279,8 +279,9 @@ function publications(task: CalendarTask): Publication[] {
 		return [{ task, uidBase: task.id, dates }];
 	}
 	if (!recurrence.detached) return [series(task, recurrence.seriesId, dates, recurrence)];
-	// The series goes on from where the template is, not from the moved Occurrence; completion-
-	// anchored rules are projected from completing this Occurrence on time, as toRRules does.
+	// The series goes on from where the template is, not from the moved Occurrence. Completing this
+	// Occurrence on time decides what comes next: completion-anchored rules count from then, and
+	// schedule-anchored ones skip the Occurrences that have passed by then.
 	const { template } = recurrence;
 	const next = nextOccurrence({
 		...(template ?? dates),
