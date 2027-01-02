@@ -17,6 +17,7 @@ import type { SeriesTemplate, Task } from './tasks';
 import {
 	nextOccurrence,
 	stepDriver,
+	type NextOccurrence,
 	type OccurrenceDates,
 	type RecurrenceRule,
 	type Weekday
@@ -167,8 +168,8 @@ export function reanchorRule(
 	}
 }
 
-/** The dates of the next Occurrence, and how many calendar days its driving date moved. */
-export type OccurrenceStep = OccurrenceDates & { days: number };
+/** The next Occurrence, and how many calendar days its driving date moved. */
+export type OccurrenceStep = NextOccurrence & { days: number };
 
 /**
  * The step from a recurring Task to its next Occurrence, or `null` when the Recurrence has ended.

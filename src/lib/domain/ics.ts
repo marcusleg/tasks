@@ -293,10 +293,12 @@ function publications(task: CalendarTask): Publication[] {
 	const seriesTask = template
 		? { ...task, title: template.title, description: template.description }
 		: task;
-	const occurrencesSoFar = recurrence.occurrencesSoFar + 1;
 	return [
 		single,
-		series(seriesTask, recurrence.seriesId, next, { ...recurrence, occurrencesSoFar })
+		series(seriesTask, recurrence.seriesId, next, {
+			...recurrence,
+			occurrencesSoFar: next.occurrencesSoFar
+		})
 	];
 }
 

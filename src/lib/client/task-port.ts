@@ -27,7 +27,7 @@ export interface DeletedTaskChanges extends TaskChanges {
 export interface TaskPort {
 	createTask(input: NewTaskInput): Promise<TaskChanges>;
 	updateTask(id: string, patch: TaskPatch, applyTo?: ApplyTo): Promise<TaskChanges>;
-	/** `timeZone` is the browser's, for completion-anchored Recurrences. `undo`: see {@link undo}. */
+	/** `timeZone` is the browser's, to find the next Occurrence. `undo`: see {@link undo}. */
 	completeTask(id: string, timeZone: string): Promise<TaskChanges & { undo: string | null }>;
 	reopenTask(id: string): Promise<TaskChanges>;
 	deleteTask(

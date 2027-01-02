@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dateOnly, serializePlannedDate, timedDueDate, unsetDate } from '#lib/domain/dates.js';
 import { parseRecurrence, serializeRecurrence } from '#lib/domain/recurrence.js';
 import { openTasksOf, serializeTask } from '#lib/domain/tasks.js';
@@ -16,6 +16,15 @@ import {
 	updateTask
 } from './tasks';
 import { createTestDb, insertUser } from './testing/index';
+
+beforeEach(() => {
+	// Completing late skips missed Occurrences, so "now" has to be before the next ones.
+	vi.useFakeTimers({ now: new Date('2026-11-04T10:00:00Z'), toFake: ['Date'] });
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 function setUp() {
 	const db = createTestDb();
@@ -194,6 +203,22 @@ describe('completing an Occurrence', () => {
 		// The Completed Occurrence keeps its own Subtasks.
 		expect(getTask(alice, fern.id)).toMatchObject({ parentId: task.id });
 		expect(getTask(alice, fern.id)?.completedAt).not.toBeNull();
+	});
+
+	it('skips the Occurrences missed by the time it is completed, and shifts Subtasks as far', () => {
+		const { alice, list } = setUp();
+		const task = add(alice, list.id, 'Water plants');
+		updateTask(alice, task.id, { planned: dateOnly('2026-11-04'), recurrence: weekly });
+		const fern = add(alice, list.id, 'Fern', task.id);
+		updateTask(alice, fern.id, { planned: dateOnly('2026-11-05') });
+
+		const changes = completeTask(alice, task.id, new Date('2026-12-04T10:00:00Z'))!;
+
+		const next = changes.upserted.find((t) => t.parentId === null && t.completedAt === null)!;
+		const nextFern = changes.upserted.find((t) => t.parentId === next.id)!;
+		expect(serializePlannedDate(next.planned)).toEqual({ kind: 'date', date: '2026-12-09' });
+		expect(serializePlannedDate(nextFern.planned)).toEqual({ kind: 'date', date: '2026-12-10' });
+		expect(next.occurrencesSoFar).toBe(6);
 	});
 
 	it('creates none once the series has ended', () => {

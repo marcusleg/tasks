@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import ICAL from 'ical.js';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Temporal } from 'temporal-polyfill';
 import {
 	dateOnly,
@@ -252,6 +252,15 @@ describe("buildCalendarLinkFeed in the owner's Language (#79)", () => {
 			for (const uid of uids(feed, childId)) expect(feed).toContain(uid);
 		}
 	});
+});
+
+beforeEach(() => {
+	// Completing late skips missed Occurrences, so "now" has to be before the next ones.
+	vi.useFakeTimers({ now: new Date('2026-03-02T10:00:00Z'), toFake: ['Date'] });
+});
+
+afterEach(() => {
+	vi.useRealTimers();
 });
 
 describe('buildCalendarLinkFeed with recurring Tasks', () => {

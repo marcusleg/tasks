@@ -10,6 +10,9 @@
  * - Month end: each Occurrence is clamped to the month's length, but the intended day comes from the
  *   rule's `monthDay`, so Jan 31 → Feb 28 → Mar 31. Without a `monthDay` the current date's day is
  *   used, so callers should store it explicitly. Yearly rules use `monthDay` the same way for Feb 29.
+ * - Late completion: Occurrences that have passed by the time the current one is completed are
+ *   skipped, but still count towards a count end, as they do in the exported RRULE. An Occurrence
+ *   has passed once both of its dates have; a date-only one on the completion day counts as passed.
  * - DST: timed dates keep their wall-clock time in their zone; a time in a DST gap is stored as is
  *   and resolves forward on conversion (`toZonedDateTime`), matching how calendars expand RRULEs.
  * - RRULE: see {@link toRRules}.
@@ -18,6 +21,7 @@ import { Temporal } from 'temporal-polyfill';
 import {
 	dateOnly,
 	localDate,
+	toZonedDateTime,
 	type DateOnly,
 	type DueDate,
 	type PlannedDate,
@@ -153,8 +157,16 @@ export type NextOccurrenceInput = OccurrenceDates & {
 	rule: RecurrenceRule;
 	/** How many Occurrences the series has had, including the current one (the first is 1). */
 	occurrencesSoFar: number;
-	/** When the current Occurrence was completed, in the completing browser's zone. Required for completion-anchored rules. */
+	/**
+	 * When the current Occurrence was completed, in the completing browser's zone. Required for
+	 * completion-anchored rules; without it, a schedule-anchored rule takes exactly one step.
+	 */
 	completedAt?: Temporal.ZonedDateTime;
+};
+
+export type NextOccurrence = OccurrenceDates & {
+	/** How many Occurrences the series has had, including this one and any skipped before it. */
+	occurrencesSoFar: number;
 };
 
 /** Moves a date by whole calendar days, keeping its wall-clock time, zone and Duration. */
@@ -239,26 +251,50 @@ function stepBase(
 }
 
 /**
- * The Planned and Due Dates of the Occurrence after the current one, or `null` when the
- * Recurrence has ended (its count is used up, or the next driving date is after its until date).
- *
- * Schedule-anchored rules step from the current driving date. Completion-anchored rules step
- * from the completion date (`completedAt` read in the driving date's zone, or in its own zone for
- * a date-only value), keeping the original time of day; an early completion can therefore yield
- * a date before the current one.
+ * Whether a date is over at `now`: a timed one from its start on, a date-only one from the start of
+ * that day on (in `now`'s zone), so that an Occurrence after `now` is never on the same day.
  */
-export function nextOccurrence(input: NextOccurrenceInput): OccurrenceDates | null {
-	const { planned, due, rule } = input;
-	const occurrencesSoFar = positiveInteger(input.occurrencesSoFar, 'Occurrences so far');
-	if (rule.end.kind === 'count' && occurrencesSoFar >= rule.end.count) return null;
+function hasPassed(value: TaskDate, now: Temporal.ZonedDateTime): boolean {
+	switch (value.kind) {
+		case 'unset':
+			return true;
+		case 'date':
+			return Temporal.PlainDate.compare(value.date, now.toPlainDate()) <= 0;
+		case 'timed':
+			return Temporal.ZonedDateTime.compare(toZonedDateTime(value), now) <= 0;
+	}
+}
+
+/**
+ * The Occurrence after the current one, or `null` when the Recurrence has ended (its count is used
+ * up, or the next driving date is after its until date).
+ *
+ * Schedule-anchored rules step from the current driving date, past every Occurrence whose dates
+ * have all passed at `completedAt`, so a Task completed late doesn't come back overdue.
+ * Completion-anchored rules step from the completion date (`completedAt` read in the driving date's
+ * zone, or in its own zone for a date-only value), keeping the original time of day; an early
+ * completion can therefore yield a date before the current one.
+ */
+export function nextOccurrence(input: NextOccurrenceInput): NextOccurrence | null {
+	const { rule, completedAt } = input;
+	let occurrencesSoFar = positiveInteger(input.occurrencesSoFar, 'Occurrences so far');
 	const driver = stepDriverDate(input);
 	const current = localDate(driver);
-	const next = nextDriverDate(rule, stepBase(rule, driver, input.completedAt));
-	if (rule.end.kind === 'until' && Temporal.PlainDate.compare(next, rule.end.date) > 0) {
-		return null;
+	let date = stepBase(rule, driver, completedAt);
+	for (;;) {
+		if (rule.end.kind === 'count' && occurrencesSoFar >= rule.end.count) return null;
+		date = nextDriverDate(rule, date);
+		if (rule.end.kind === 'until' && Temporal.PlainDate.compare(date, rule.end.date) > 0) {
+			return null;
+		}
+		occurrencesSoFar += 1;
+		const days = current.until(date).days;
+		const planned = shiftByDays(input.planned, days);
+		const due = shiftByDays(input.due, days);
+		if (!completedAt || !hasPassed(planned, completedAt) || !hasPassed(due, completedAt)) {
+			return { planned, due, occurrencesSoFar };
+		}
 	}
-	const days = current.until(next).days;
-	return { planned: shiftByDays(planned, days), due: shiftByDays(due, days) };
 }
 
 export type RRules = { planned: string | null; due: string | null };

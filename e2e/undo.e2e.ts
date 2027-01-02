@@ -120,13 +120,13 @@ test('delete a Task with Subtasks, then Undo: all of them come back with their d
 	const patched = await page.request.patch(`/api/tasks/${party.id}`, {
 		data: {
 			priority: 'high',
-			planned: { kind: 'date', date: '2027-03-10' },
-			due: { kind: 'timed', dateTime: '2027-03-12T17:30', timeZone: 'Europe/Berlin' }
+			planned: { kind: 'date', date: '2038-03-10' },
+			due: { kind: 'timed', dateTime: '2038-03-12T17:30', timeZone: 'Europe/Berlin' }
 		}
 	});
 	expect(patched.ok()).toBe(true);
 	await page.reload();
-	await expect(row(page, 'Party')).toContainText('Due 12 Mar 2027 17:30');
+	await expect(row(page, 'Party')).toContainText('Due 12 Mar 2038 17:30');
 
 	await column(page, LIST).getByRole('button', { name: 'Party', exact: true }).click();
 	const deletion = page.waitForResponse((r) => r.request().method() === 'DELETE');
@@ -146,8 +146,8 @@ test('delete a Task with Subtasks, then Undo: all of them come back with their d
 	await page.reload();
 	await expect(openTitles(page, LIST)).toHaveText(['Bread', 'Party', 'Milk']);
 	await expect(subtaskTitles(page, LIST, 'Party')).toHaveText(['Cake', 'Candles']);
-	await expect(row(page, 'Party')).toContainText('10 Mar 2027');
-	await expect(row(page, 'Party')).toContainText('Due 12 Mar 2027 17:30');
+	await expect(row(page, 'Party')).toContainText('10 Mar 2038');
+	await expect(row(page, 'Party')).toContainText('Due 12 Mar 2038 17:30');
 	await expect(row(page, 'Party').getByRole('button', { name: /Priority: High/ })).toBeVisible();
 	await expect(column(page, LIST).getByText('Completed (1)')).toBeVisible();
 });
@@ -184,7 +184,7 @@ async function waterPlantsWithTemplate(page: Page): Promise<SerializedTask> {
 	const parent = await addTaskAndGet(page, 'Water plants');
 	const recurring = await page.request.patch(`/api/tasks/${parent.id}`, {
 		data: {
-			planned: { kind: 'date', date: '2027-03-10' },
+			planned: { kind: 'date', date: '2038-03-10' },
 			recurrence: { frequency: 'weekly', interval: 1, end: { kind: 'never' }, anchor: 'schedule' }
 		}
 	});
@@ -232,7 +232,7 @@ for (const scope of ['This occurrence', 'This and all future']) {
 		await expect(subtaskTitles(page, LIST, 'Water plants')).toHaveText(['Fern', 'Cacti']);
 
 		await saved(page, () => checkbox(page, 'Water plants').click());
-		await expect(row(page, 'Water plants')).toContainText('17 Mar 2027');
+		await expect(row(page, 'Water plants')).toContainText('17 Mar 2038');
 		await expect(subtaskTitles(page, LIST, 'Water plants')).toHaveText(['Fern', 'Cactus']);
 	});
 }
@@ -379,7 +379,7 @@ test('complete a Subtask of an Occurrence, then Undo: reopening the previous Occ
 }) => {
 	await waterPlantsWithTemplate(page);
 	await saved(page, () => checkbox(page, 'Water plants').click());
-	await expect(row(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(row(page, 'Water plants')).toContainText('17 Mar 2038');
 	await expect(subtaskTitles(page, LIST, 'Water plants')).toHaveText(['Fern', 'Cactus']);
 
 	await saved(page, () =>
@@ -408,7 +408,7 @@ test('complete a Subtask of an Occurrence, then Undo: reopening the previous Occ
 			.click()
 	);
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(row(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(row(page, 'Water plants')).toContainText('10 Mar 2038');
 	await expect(
 		row(page, 'Water plants').getByRole('img', { name: 'Repeats weekly' })
 	).toBeVisible();
@@ -418,7 +418,7 @@ test('complete the final Occurrence, then Undo: it keeps its Recurrence', async 
 	const task = await addTaskAndGet(page, 'Water plants');
 	const patched = await page.request.patch(`/api/tasks/${task.id}`, {
 		data: {
-			planned: { kind: 'date', date: '2027-03-10' },
+			planned: { kind: 'date', date: '2038-03-10' },
 			recurrence: {
 				frequency: 'weekly',
 				interval: 1,
@@ -447,7 +447,7 @@ test('complete the final Occurrence, then Undo: it keeps its Recurrence', async 
 
 	await page.reload();
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(row(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(row(page, 'Water plants')).toContainText('10 Mar 2038');
 	await expect(
 		row(page, 'Water plants').getByRole('img', { name: 'Repeats weekly' })
 	).toBeVisible();

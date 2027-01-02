@@ -46,11 +46,11 @@ async function setPlannedDate(page: Page, date: string): Promise<void> {
 	});
 }
 
-/** "Water plants", planned on Wednesday 10 Mar 2027, weekly, with the Subtask "Fern". */
+/** "Water plants", planned on Wednesday 10 Mar 2038, weekly, with the Subtask "Fern". */
 async function weeklyTask(page: Page): Promise<void> {
 	await addTask(page, 'Water plants');
 	await openTask(page, 'Water plants');
-	await setPlannedDate(page, '2027-03-10');
+	await setPlannedDate(page, '2038-03-10');
 	await addSubtask(page, 'Fern');
 	await saved(page, () => repeat(page).selectOption('Weekly'));
 	await closePanel(page);
@@ -84,7 +84,7 @@ test('a weekly Task: completing it brings the next Occurrence a week later, Subt
 	await completeWaterPlants(page);
 
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(row).toContainText('17 Mar 2027');
+	await expect(row).toContainText('17 Mar 2038');
 	await expect(row.getByRole('img', { name: 'Repeats weekly' })).toBeVisible();
 	const subtasks = column(page, LIST).getByRole('list', {
 		name: 'Subtasks of Water plants',
@@ -96,7 +96,7 @@ test('a weekly Task: completing it brings the next Occurrence a week later, Subt
 
 	await page.reload();
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(row).toContainText('17 Mar 2027');
+	await expect(row).toContainText('17 Mar 2038');
 	await expect(subtasks.getByRole('checkbox', { name: 'Fern' })).not.toBeChecked();
 });
 
@@ -105,7 +105,7 @@ test('reopening the Completed Occurrence right away puts it back in place of the
 }) => {
 	await weeklyTask(page);
 	await completeWaterPlants(page);
-	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('17 Mar 2038');
 
 	await column(page, LIST).getByText('Completed (2)').click();
 	await saved(page, () =>
@@ -113,11 +113,11 @@ test('reopening the Completed Occurrence right away puts it back in place of the
 	);
 
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2038');
 	await expect(column(page, LIST).getByText(/Completed \(/)).toHaveCount(0);
 	await page.reload();
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants']);
-	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2027');
+	await expect(openRow(page, 'Water plants')).toContainText('10 Mar 2038');
 	await expect(
 		openRow(page, 'Water plants').getByRole('img', { name: 'Repeats weekly' })
 	).toBeVisible();
@@ -147,7 +147,7 @@ test('after the new Occurrence is edited, reopening the old one brings it back a
 	// It comes back in its own place, just above the Occurrence that took it.
 	await expect(openTitles(page, LIST)).toHaveText(['Water plants', 'Water all plants']);
 	const oneOff = openRow(page, 'Water plants');
-	await expect(oneOff).toContainText('10 Mar 2027');
+	await expect(oneOff).toContainText('10 Mar 2038');
 	await expect(oneOff.getByRole('img', { name: /Repeats/ })).toHaveCount(0);
 	await expect(
 		openRow(page, 'Water all plants').getByRole('img', { name: 'Repeats weekly' })
@@ -180,7 +180,7 @@ test('the Recurrence editor explains when a Task can’t repeat', async ({ page 
 	await expect(detailPanel(page)).toContainText('Set a planned or due date to repeat this task.');
 
 	// A recurring Subtask keeps its parent from recurring.
-	await setPlannedDate(page, '2027-03-10');
+	await setPlannedDate(page, '2038-03-10');
 	await expect(repeat(page)).toBeEnabled();
 	await addSubtask(page, 'Mow');
 	await detailPanel(page)
@@ -188,7 +188,7 @@ test('the Recurrence editor explains when a Task can’t repeat', async ({ page 
 		.getByRole('button', { name: 'Mow' })
 		.click();
 	await expect(detailPanel(page).getByRole('textbox', { name: 'Title' })).toHaveValue('Mow');
-	await setPlannedDate(page, '2027-03-11');
+	await setPlannedDate(page, '2038-03-11');
 	await saved(page, () => repeat(page).selectOption('Monthly'));
 	await expect(detailPanel(page).getByLabel('On day')).toHaveValue('11');
 	await detailPanel(page)
