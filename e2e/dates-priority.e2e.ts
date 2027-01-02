@@ -44,26 +44,26 @@ test('a date-only Planned Date and a timed Due Date persist', async ({ page }) =
 	await enter(
 		page,
 		dateGroup(page, 'Planned date').getByLabel('Date', { exact: true }),
-		'2027-03-10'
+		'2038-03-10'
 	);
 	const due = dateGroup(page, 'Due date');
-	await enter(page, due.getByLabel('Date', { exact: true }), '2027-03-12');
+	await enter(page, due.getByLabel('Date', { exact: true }), '2038-03-12');
 	await saved(page, () => due.getByRole('button', { name: 'Add time' }).click());
 	await enter(page, due.getByLabel('Time', { exact: true }), '17:30');
 
 	const chips = row(page, 'Call the bank');
-	await expect(chips).toContainText('10 Mar 2027');
-	await expect(chips).toContainText('Due 12 Mar 2027 17:30');
+	await expect(chips).toContainText('10 Mar 2038');
+	await expect(chips).toContainText('Due 12 Mar 2038 17:30');
 
 	await page.reload();
-	await expect(chips).toContainText('10 Mar 2027');
-	await expect(chips).toContainText('Due 12 Mar 2027 17:30');
+	await expect(chips).toContainText('10 Mar 2038');
+	await expect(chips).toContainText('Due 12 Mar 2038 17:30');
 	await openTask(page, 'Call the bank');
 	await expect(dateGroup(page, 'Planned date').getByLabel('Date', { exact: true })).toHaveValue(
-		'2027-03-10'
+		'2038-03-10'
 	);
 	await expect(dateGroup(page, 'Planned date').getByLabel('Time', { exact: true })).toHaveCount(0);
-	await expect(due.getByLabel('Date', { exact: true })).toHaveValue('2027-03-12');
+	await expect(due.getByLabel('Date', { exact: true })).toHaveValue('2038-03-12');
 	await expect(due.getByLabel('Time', { exact: true })).toHaveValue('17:30');
 
 	// Clearing takes a date back to unset.
@@ -78,13 +78,13 @@ test('a date typed just before closing the panel is still saved', async ({ page 
 	await openTask(page, 'Quick one');
 
 	await saved(page, async () => {
-		await dateGroup(page, 'Due date').getByLabel('Date', { exact: true }).fill('2027-03-12');
+		await dateGroup(page, 'Due date').getByLabel('Date', { exact: true }).fill('2038-03-12');
 		await page.keyboard.press('Escape');
 	});
 
 	await expect(detailPanel(page)).toBeHidden();
 	await page.reload();
-	await expect(row(page, 'Quick one')).toContainText('Due 12 Mar 2027');
+	await expect(row(page, 'Quick one')).toContainText('Due 12 Mar 2038');
 });
 
 test('quick picks, Duration and the overdue highlight', async ({ page }) => {
@@ -125,19 +125,19 @@ test('Planned after Due shows a warning but still saves', async ({ page }) => {
 	await openTask(page, 'File taxes');
 	const warning = detailPanel(page).getByRole('status').filter({ hasText: 'after the due date' });
 
-	await enter(page, dateGroup(page, 'Due date').getByLabel('Date', { exact: true }), '2027-03-12');
+	await enter(page, dateGroup(page, 'Due date').getByLabel('Date', { exact: true }), '2038-03-12');
 	await expect(warning).toBeHidden();
 	await enter(
 		page,
 		dateGroup(page, 'Planned date').getByLabel('Date', { exact: true }),
-		'2027-03-15'
+		'2038-03-15'
 	);
 	await expect(warning).toBeVisible();
 
 	await page.reload();
 	await openTask(page, 'File taxes');
 	await expect(dateGroup(page, 'Planned date').getByLabel('Date', { exact: true })).toHaveValue(
-		'2027-03-15'
+		'2038-03-15'
 	);
 	await expect(warning).toBeVisible();
 });
@@ -206,12 +206,12 @@ test('the API rejects malformed dates, zones and Priorities', async ({ page }) =
 	const patch = (data: object) => page.request.patch(`/api/tasks/${id}`, { data });
 
 	for (const body of [
-		{ due: { kind: 'timed', dateTime: '2027-07-15T09:00', timeZone: 'Mars/Olympus' } },
-		{ due: { kind: 'timed', dateTime: '2027-07-15T09:00', timeZone: '+02:00' } },
-		{ due: { kind: 'timed', dateTime: '2027-07-15T09:00', timeZone: 'UTC', durationMinutes: 5 } },
-		{ planned: { kind: 'timed', dateTime: '2027-07-15T09:00', timeZone: 'UTC' } },
-		{ planned: { kind: 'date', date: '15.07.2027' } },
-		{ planned: '2027-07-15' },
+		{ due: { kind: 'timed', dateTime: '2038-07-15T09:00', timeZone: 'Mars/Olympus' } },
+		{ due: { kind: 'timed', dateTime: '2038-07-15T09:00', timeZone: '+02:00' } },
+		{ due: { kind: 'timed', dateTime: '2038-07-15T09:00', timeZone: 'UTC', durationMinutes: 5 } },
+		{ planned: { kind: 'timed', dateTime: '2038-07-15T09:00', timeZone: 'UTC' } },
+		{ planned: { kind: 'date', date: '15.07.2038' } },
+		{ planned: '2038-07-15' },
 		{ priority: 'urgent' }
 	]) {
 		const response = await patch(body);
@@ -219,14 +219,14 @@ test('the API rejects malformed dates, zones and Priorities', async ({ page }) =
 	}
 
 	const ok = await patch({
-		planned: { kind: 'date', date: '2027-07-15' },
-		due: { kind: 'timed', dateTime: '2027-07-16T09:00', timeZone: 'Asia/Tokyo' },
+		planned: { kind: 'date', date: '2038-07-15' },
+		due: { kind: 'timed', dateTime: '2038-07-16T09:00', timeZone: 'Asia/Tokyo' },
 		priority: 'medium'
 	});
 	expect(ok.status()).toBe(200);
 	expect((await ok.json()).upserted[0]).toMatchObject({
-		planned: { kind: 'date', date: '2027-07-15' },
-		due: { kind: 'timed', dateTime: '2027-07-16T09:00', timeZone: 'Asia/Tokyo' },
+		planned: { kind: 'date', date: '2038-07-15' },
+		due: { kind: 'timed', dateTime: '2038-07-16T09:00', timeZone: 'Asia/Tokyo' },
 		priority: 'medium'
 	});
 });
@@ -237,15 +237,15 @@ test.describe('viewed from New York', () => {
 	test('09:00 Europe/Berlin in summer shows as 03:00, and keeps its zone', async ({ page }) => {
 		await addTask(page, 'Berlin call');
 		const id = await taskId(page, 'Berlin call');
-		const berlin = { kind: 'timed', dateTime: '2027-07-15T09:00', timeZone: 'Europe/Berlin' };
+		const berlin = { kind: 'timed', dateTime: '2038-07-15T09:00', timeZone: 'Europe/Berlin' };
 		const response = await page.request.patch(`/api/tasks/${id}`, {
 			data: { due: berlin, planned: { ...berlin, durationMinutes: 60 } }
 		});
 		expect(response.ok()).toBe(true);
 
 		await page.reload();
-		await expect(row(page, 'Berlin call')).toContainText('15 Jul 2027 03:00');
-		await expect(row(page, 'Berlin call')).toContainText('Due 15 Jul 2027 03:00');
+		await expect(row(page, 'Berlin call')).toContainText('15 Jul 2038 03:00');
+		await expect(row(page, 'Berlin call')).toContainText('Due 15 Jul 2038 03:00');
 		await openTask(page, 'Berlin call');
 		const due = dateGroup(page, 'Due date');
 		await expect(due.getByLabel('Time', { exact: true })).toHaveValue('03:00');
@@ -264,7 +264,7 @@ test.describe('viewed from New York', () => {
 		const moved = (await (await timeChange).json()).upserted[0];
 		expect(moved.due).toEqual({
 			kind: 'timed',
-			dateTime: '2027-07-15T04:00',
+			dateTime: '2038-07-15T04:00',
 			timeZone: 'America/New_York'
 		});
 		expect(moved.planned).toMatchObject({ timeZone: 'Europe/Berlin', durationMinutes: 60 });
